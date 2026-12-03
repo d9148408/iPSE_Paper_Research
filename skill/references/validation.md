@@ -72,6 +72,15 @@ The three `test_release_224_*.py` suites cover all eight findings from the 2.2.3
 
 PDF sidecar schema stays v3; validation revision is now `article-evidence-v5`. Older revisions cannot silently reuse old identity decisions. Existing PDFs are preserved. Regressions include original frozen review PDFs, true CLI subprocesses, five export formats, malformed-response controls and batch interruption replay. Exact source/extracted/installed counts are recorded in the release report.
 
+## 2.2.5 author and cache coverage
+
+The `test_release_225_unpaywall.py` and `test_release_225_cache.py` suites cover the two limitations recorded during the 2.2.4 independent review:
+
+- Unpaywall imports current raw_author_name and legacy given/family/name records, preserves individual/collective author boundaries and Unicode, retains raw provider evidence, and marks missing or truncated slots incomplete. Five exports and compatible cross-source merges are checked. A missing first slot cannot turn the next available name into first-author PDF evidence.
+- Changed titles can find valid existing PDFs by the exact stable identifier in the same output directory. Sidecar schema/revision, full identity hash, structural bytes/hash/pages, current identity metadata and publication policy remain required. NLM PMC identifier aliases additionally require matching saved path identity, stored requested-ID hash, PMC provenance and compatible historical/current DOI/PMCID; PubMed and shared OA fallback have positive and negative controls. Current paths and multiple candidates have deterministic controls; malformed evidence, other identifiers/revisions, incompatible policies and symlinks cannot provide a false hit. Failed reacquisition preserves existing artifacts, and manifests identify the actual reused file.
+
+The PDF validation revision remains `article-evidence-v5`: this release extends metadata import and artifact discovery without relaxing identity rules. Compatible 2.2.4 sidecars can be reused after current validation; older evidence revisions remain cache misses. No file rename or persistent cache index is required. Preserve original 2.2.4 review inputs and independently replay user workflows alongside the full suite. Exact counts and native-platform limits are recorded in the release report.
+
 ## Live checks (opt-in)
 
 `test_s2_resilience.py` exercises credential-free requests, total attempt/wait bounds, numeric/date retry deadlines, pacing, explicit fallback provenance, incompatible-filter rejection, DOI download-policy forwarding, batch option persistence and source cooldowns. These deterministic tests do not establish a provider's current availability. S2-specific live examples and receiving-computer requirements are in [s2-api.md](s2-api.md).

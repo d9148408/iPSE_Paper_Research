@@ -85,7 +85,7 @@ def finish_run(downloads, exit_code, error=None):
               'status': 'ok' if exit_code == 0 else 'partial' if any(d.get('success') for d in downloads) else 'error',
               'records': records, 'downloads': downloads, 'error': error,
               'deferred_retries': list(DEFERRED_RETRIES),
-              'runtime': {'python': sys.version.split()[0], 'skill_version': '2.2.4'}}
+              'runtime': {'python': sys.version.split()[0], 'skill_version': '2.2.5'}}
     if STATE.get('provider_evidence'):
         report['provider_evidence'] = STATE['provider_evidence']
         if exit_code == 0 and STATE['provider_evidence'].get('fallback_used'):

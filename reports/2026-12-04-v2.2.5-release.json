@@ -1,0 +1,190 @@
+{
+  "version": "2.2.5",
+  "date": "2026-12-04",
+  "base_commit": "fe75fa797b4699f99b4d2b3304c3cfc9145bce4a",
+  "changes": [
+    {
+      "id": "L1",
+      "status": "fixed",
+      "title": "Unpaywall author import",
+      "behavior": "Import raw_author_name and legacy name/given/family, preserve raw response, author order and slot incompleteness; given-only or absent first slot cannot become first-author PDF evidence.",
+      "tests": 15,
+      "suite": "test_release_225_unpaywall.py"
+    },
+    {
+      "id": "L2",
+      "status": "fixed",
+      "title": "Cross-title PDF cache discovery",
+      "behavior": "Discover same-identifier artifacts in the same directory, revalidate current evidence and version, retain historical filenames/bytes, validate narrowly bound NLM PMC DOI/PMCID aliases, record the actual reused artifact once.",
+      "tests": 23,
+      "suite": "test_release_225_cache.py"
+    }
+  ],
+  "validation": {
+    "source": {
+      "tests": 409,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "installed": {
+      "tests": 409,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "extracted": {
+      "platform": "win32",
+      "tests_run": 409,
+      "expected_tests": 409,
+      "failures": [],
+      "errors": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "skipped": [],
+      "rejection_reasons": [],
+      "accepted": true
+    },
+    "old_tests_preserved": 371,
+    "new_tests": 38,
+    "independent": {
+      "frozen_workflows": 18,
+      "met_frozen_expectations": 17,
+      "pre_existing_expectation_differences": 1,
+      "new_confirmed_candidate_regressions": 0,
+      "unresolved_operational_incidents": 1,
+      "workflow_assertions": 85,
+      "workflow_assertions_passed": 84,
+      "core_field_comparisons": 24,
+      "core_field_comparisons_passed": 24,
+      "controls": 9,
+      "controls_passed": 9,
+      "source_files": 65,
+      "source_unchanged": true,
+      "five_format_catalog_sets": 24,
+      "independently_parsed_pdf_artifacts": 8,
+      "findings": [
+        {
+          "id": "F-15",
+          "case": "15",
+          "classification": "pre_existing_behavior / contract_scope_limitation",
+          "candidate_and_baseline_exit": 2,
+          "expected": "retain usable item from mixed metadata response",
+          "observed": "Crossref rejects the mixed list as a whole; empty exports, no indexed metadata_errors. Same in 2.2.4 baseline.",
+          "public_contract_qualifier": "SKILL.md:61 says Malformed API items on validated routes; the public text does not enumerate which routes are validated.",
+          "false_success": false
+        },
+        {
+          "id": "O-10",
+          "case": "10",
+          "classification": "retention_policy_observation",
+          "observed": "Switching exact version from published to accepted replaces the previous valid PDF at the same path. Correct policy and current sidecar, but original published bytes are no longer present in that output directory.",
+          "frozen_case_failed": false
+        }
+      ],
+      "operational_incident": "One WinError 5 during atomic batch replacement before the intended interrupt; cause unconfirmed. Original retained. Same-marker replay reached interruption, resumed successfully and did not rerun the successful provider.",
+      "source_hashes_unchanged": true,
+      "report": "independent/round2/REPORT.md"
+    },
+    "acceptance_self_tests": 17,
+    "powershell_blocks": 13,
+    "reproducible": true,
+    "skill_format_valid": true,
+    "pip_check": true,
+    "python_syntax_files": 53
+  },
+  "live": [
+    {
+      "case": "metadata",
+      "doi": "10.7717/peerj.4375",
+      "exit_code": 0,
+      "authors": 9,
+      "supplied_author_slots": 9,
+      "authors_complete": true,
+      "raw_preserved": true
+    },
+    {
+      "case": "pdf",
+      "doi": "10.1371/journal.pone.0000308",
+      "exit_code": 0,
+      "authors": 3,
+      "supplied_author_slots": 3,
+      "authors_complete": true,
+      "raw_preserved": true
+    }
+  ],
+  "real_pdf_cache_replay": {
+    "passed": true,
+    "pages": 5,
+    "bytes": 91408,
+    "sha256": "b52ca44dfd09d240543b80315f0cd43fe9ba7946f2b5650d5580213ed5d9186c",
+    "final_common_sha256": "34270f6b919d4a6216666159706fcc22690e3f2e23167a6b224ac9a5dd56c9d8",
+    "source": "NLM PMC Article Datasets",
+    "requested_id": "10.1371/journal.pone.0000308",
+    "path_identity": "doi:10.1371/journal.pone.0000308",
+    "original_pdf_and_sidecar_unchanged": true,
+    "new_pdf_files": 0,
+    "http_requests": 0,
+    "title_change_is_controlled_replay": true,
+    "real_metadata_change_claimed": false,
+    "validation": {
+      "structure": "valid",
+      "identity_status": "identity_verified",
+      "document_kind": "article_candidate",
+      "doi_match": true,
+      "arxiv_match": false,
+      "title_match": false,
+      "first_author_match": true,
+      "observed_dois": [
+        "10.1371/journal.pone.0000308"
+      ],
+      "observed_arxiv_ids": [],
+      "text_available": true,
+      "checked_pages": 2
+    },
+    "actual_artifact_path_preserved": true
+  },
+  "delivery": {
+    "version": "2.2.5",
+    "formal_files": 65,
+    "new_tests": 38,
+    "original_tests_preserved": 371,
+    "old_declared_test_methods_preserved": 345,
+    "private_config_unchanged": true,
+    "historical_files_unchanged": 29,
+    "source_installed_extracted_archive_identical": true,
+    "known_private_values_scanned": 11,
+    "known_private_hits": 0,
+    "blank_template": true,
+    "share": "dist/ipse-paper-research-2.2.5-share.zip",
+    "share_sha256": "4a75d5064d40896829fd7789ade7e5fb487cd065717ce31ca92f5696ff6abfa1",
+    "share_bytes": 307253,
+    "inner": "dist/2.2.5/ipse-paper-research-2.2.5.zip",
+    "inner_sha256": "f9251fc5b03ef36a20b906ee9c89163fca3b0ef8526b25b452e85419e86b42a2",
+    "inner_bytes": 301210,
+    "guide": "dist/2.2.5/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "ea41da632d41dfa9aea36dce171e1acb89fb540a8bdabb2b7e0e994d27bf012c",
+    "checksum_sha256": "748713f7357d05f68656373cbcc5580bdb34058195111c87615d5fbc8be3dc1b",
+    "outer_members": 3
+  },
+  "installation": "~/.agents/skills/ipse-paper-research",
+  "configuration": "~/AppData/Local/ipse-paper-research/.env",
+  "remaining_limitations": [
+    "既有範圍限制：Crossref 的回應清單混入 null 等異常 item 時整批 exit 2，未保留有效 item 的部分匯出；2.2.4 已重現，非本輪作者匯入或快取修改造成，也不是假成功。這條 generic Crossref route 尚不提供逐項保留行為。"
+  ],
+  "boundaries": [
+    "Unpaywall z_authors may be stale; completeness describes provided slots, not current authorship.",
+    "Windows/Python 3.12.5 tested; native macOS/Linux and another agent/computer installation not claimed.",
+    "No S2/Wiley credential revalidation or subscription entitlement verification in this release.",
+    "Native symlink creation was denied on this Windows host; rejection boundaries were tested with portable injection.",
+    "Original published-version bytes may be replaced by an explicitly requested successful accepted-version download at the same path; preservation here concerns title changes and failed replacement."
+  ],
+  "evidence_root": "audits/20261204-v225-fixes",
+  "git_scope": "local commit only; no remote push"
+}

@@ -526,7 +526,35 @@ def pdf_path(output_dir: Path, title: str, identity: str) -> Path:
     title = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "_", safe_error(title or "paper")).strip(" .")[:65] or "paper"
     tag = re.sub(r"[^\w.-]+", "_", display_identity, flags=re.UNICODE)[:35].strip(" ._") or "article"
     path = Path(output_dir) / f"{title}__{tag}-{digest}.pdf"
-    _PDF_EXPECTED[str(path)] = {'title': title, 'identity': identity}
+    expected = {'title': title, 'identity': identity}
+    _PDF_EXPECTED[str(path)] = expected
+    # Titles are display metadata, while the exact identifier defines the work.
+    # Discover older names only in this directory; no persistent index or rename
+    # is needed. A filename match alone never establishes a cache hit.
+    try:
+        alternatives = sorted((p for p in Path(output_dir).glob(f'*__{tag}-{digest}.pdf') if p != path),
+                              key=lambda p: p.name)
+        for candidate in [path, *alternatives] if alternatives else []:
+            sidecar = candidate.with_suffix('.pdf.json')
+            if (candidate.is_symlink() or sidecar.is_symlink() or not candidate.is_file()
+                    or not sidecar.is_file() or candidate.resolve().parent != Path(output_dir).resolve()
+                    or sidecar.resolve().parent != Path(output_dir).resolve()):
+                continue
+            try:
+                record = json.loads(sidecar.read_text(encoding='utf-8'))
+                if (not _cache_record_shape(record) or not _cache_path_identity(record, identity, expected)
+                        or record['artifact'] != candidate.name
+                        or not version_allowed(record['provenance']['publication_version'])):
+                    continue
+                # This check has no artifact-recording side effect. The provider
+                # subsequently calls cached_pdf on the chosen actual filename.
+                if _cached_pdf_record(candidate, expected, record) is not None:
+                    _PDF_EXPECTED[str(candidate)] = expected
+                    return candidate
+            except (OSError, ValueError, ResearchError):
+                continue
+    except OSError:
+        pass
     return path
 
 
@@ -751,13 +779,56 @@ def _cache_record_shape(record):
     return True
 
 
-def cached_pdf(path: Path) -> bool:
+def _cache_path_identity(record, identity, current):
+    """Match exact path identity, including the toolkit's existing PMC aliases."""
+    if (record['identity_sha256'] == sha256(identity.encode()).hexdigest()
+            and record['requested_id'] == safe_error(identity)):
+        return True
+    historical, provenance = record['expected'], record['provenance']
+    requested = record['requested_id']
+    # NLM Cloud saves the verified DOI (or PMCID without a DOI), while PubMed
+    # filenames use PMID and DOI OA fallback filenames use a doi: prefix.
+    # Bind both identities, never infer an arbitrary alias from a title.
+    if (not identity.startswith(('pmid:', 'doi:')) or historical.get('identity') != identity
+            or provenance['source'] != 'NLM PMC Article Datasets'
+            or record['identity_sha256'] != sha256(requested.encode()).hexdigest()):
+        return False
+    pmcid = provenance.get('pmcid')
+    if not isinstance(pmcid, str) or not re.fullmatch(r'PMC\d+', pmcid):
+        return False
+    current = {**current, **(_ARTICLE_CONTEXT.get() or {})}
+    for values in (historical, current):
+        for field in ('doi', 'pmc_id', 'pmcid', 'pmid'):
+            value = values.get(field)
+            if value is not None and not isinstance(value, str):
+                return False
+        if any(values.get(field) and values[field] != pmcid for field in ('pmc_id', 'pmcid')):
+            return False
+    if historical.get('pmid') and current.get('pmid') and historical['pmid'] != current['pmid']:
+        return False
+    old_doi, new_doi = normalize_doi(historical.get('doi')), normalize_doi(current.get('doi'))
+    if old_doi and new_doi and old_doi != new_doi:
+        return False
+    if requested == pmcid:
+        return identity.startswith('pmid:')
+    requested_doi = normalize_doi(requested)
+    if (not re.fullmatch(r'10\.\d{4,9}/\S+', requested_doi)
+            or requested_doi != old_doi or (new_doi and requested_doi != new_doi)):
+        return False
+    return not identity.startswith('doi:') or normalize_doi(identity) == requested_doi
+
+
+def _cached_pdf_record(path: Path, current_expected=None, record=None):
+    """Return validated current evidence without recording a download artifact."""
     try:
-        record = json.loads(path.with_suffix(".pdf.json").read_text(encoding="utf-8"))
+        if path.is_symlink() or path.with_suffix('.pdf.json').is_symlink():
+            return None
+        if record is None:
+            record = json.loads(path.with_suffix(".pdf.json").read_text(encoding="utf-8"))
         if not _cache_record_shape(record):
-            return False
+            return None
         if not version_allowed(record['provenance']['publication_version']):
-            return False
+            return None
         info = validate_pdf_file(path, record.get('expected', {}))
         valid = record.get("artifact") == path.name and all(record.get(key) == value for key, value in info.items())
         if valid:
@@ -766,7 +837,7 @@ def cached_pdf(path: Path) -> bool:
             # Resume without current metadata deliberately keeps the historical
             # expectation. Never rewrite either artifact just to check a cache.
             from research_cli import METADATA
-            current = {**_PDF_EXPECTED.get(str(path), {}), **(_ARTICLE_CONTEXT.get() or {})}
+            current = {**_PDF_EXPECTED.get(str(path), {}), **(current_expected or {}), **(_ARTICLE_CONTEXT.get() or {})}
             identity = current.get('doi') or current.get('identity') or record['requested_id']
             current = {**METADATA.get(normalize_doi(identity), {}), **current}
             if not current.get('doi') and re.match(r'^(?:doi:)?10\.\d+/', str(identity), re.I):
@@ -781,13 +852,21 @@ def cached_pdf(path: Path) -> bool:
                 if (validation['identity_status'] == 'identity_mismatch'
                         or validation['document_kind'] == 'supplement'
                         or any(current_info[key] != info[key] for key in ('sha256', 'bytes', 'pages'))):
-                    return False
+                    return None
                 record = {**record, 'expected': expected, 'validation': validation,
                           'resolved_id': record['requested_id'] if validation['identity_status'] == 'identity_verified' else ''}
-            _record_artifact(path, record, True)
-        return valid
+            return record
+        return None
     except (OSError, ValueError, ResearchError):
+        return None
+
+
+def cached_pdf(path: Path) -> bool:
+    record = _cached_pdf_record(path)
+    if record is None:
         return False
+    _record_artifact(path, record, True)
+    return True
 
 
 RECOVERABLE_ERRORS = (ResearchError, requests.RequestException, OSError, ET.ParseError)

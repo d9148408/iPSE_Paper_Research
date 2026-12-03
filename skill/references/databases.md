@@ -65,6 +65,10 @@ python unpaywall.py --doi-list dois.txt --download           # batch mode (--doi
 ```
 OA types: 🥇 Gold · 🟢 Green · 🔵 Hybrid · 🟤 Bronze · 🔒 Closed
 
+Unpaywall author import accepts supplied `raw_author_name` and legacy `given`/`family`/`name` slots without splitting individual or collective names. Raw response metadata is retained in `provider_record`; empty or unusable slots and explicit truncation keep `authors_complete` false. Missing first-author slots are retained in PDF expectations so a later author does not become first-author evidence. Canonical exports omit empty slots.
+
+The official [data format](https://unpaywall.org/data-format) marks `z_authors` deprecated and potentially stale (checked 2026-12-04). A complete import does not establish that the list is current. Use the existing OpenAlex DOI lookup to cross-check when author freshness matters; this toolkit does not silently call another provider while importing Unpaywall metadata.
+
 ## 7. ACL Anthology — `acl_search.py` → `acl_papers/`
 Public PDFs are available for NLP papers; check each paper’s license. Both legacy and modern Anthology IDs are supported.
 ```bash

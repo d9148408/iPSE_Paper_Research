@@ -30,6 +30,7 @@ import sys
 import json
 import time
 import argparse
+import re
 import requests
 from pathlib import Path
 from env_loader import load_env
@@ -42,6 +43,45 @@ UNPAYWALL_URL   = "https://api.unpaywall.org/v2/{doi}"
 OUTPUT_DIR      = Path("oa_papers")
 
 HEADERS = {"User-Agent": "ipse-paper-research/2.0 (academic research)"}
+
+
+def _author_names(data):
+    """Keep provider slots so an absent first author cannot become the second.
+
+    z_authors can carry current raw_author_name or legacy name/given/family.
+    It is deprecated metadata: completeness describes supplied slots, not
+    freshness. Canonical exports remove empty slots; PDF evidence keeps them.
+    """
+    def usable(value):
+        return value.strip() if isinstance(value, str) and value.strip().casefold() not in {'n/a', 'none', 'null', '...', '…'} else ''
+    raw = data.get('z_authors')
+    if not isinstance(raw, list):
+        return [], False, False
+    authors, complete = [], True
+    truncated = data.get('authors_truncated') is True
+    for item in raw:
+        name = ''
+        if isinstance(item, dict):
+            for field in ('raw_author_name', 'name'):
+                value = item.get(field)
+                if value is not None and not isinstance(value, str):
+                    complete = False
+                if usable(value):
+                    name = usable(value)
+                    break
+            if not name:
+                parts = [usable(item.get(field)) for field in ('given', 'family')]
+                complete = complete and all(parts)
+                # A lone given name cannot become a surname for PDF matching.
+                # Preserve it only in provider_record, leaving this slot empty.
+                name = ' '.join(value for value in parts if value) if parts[1] else ''
+        if re.search(r'\bet\s+al\.?', name, re.I):
+            truncated = True
+            name = re.sub(r'(?:\s+|^)et\s+al\.?\s*$', '', name, flags=re.I).strip()
+        if name.casefold() in {'n/a', 'none', 'null', '...', '…'}:
+            name = ''
+        authors.append(name)
+    return authors, bool(authors) and all(authors) and complete and not truncated, truncated
 
 
 def query_unpaywall(doi: str) -> dict | None:
@@ -79,12 +119,17 @@ def query_unpaywall(doi: str) -> dict | None:
         if not best_pdf and pdf_locs:
             best_pdf = pdf_locs[0]
 
+        authors, authors_complete, authors_truncated = _author_names(d)
         return {
             "doi":         d["doi"],
             "requested_id": doi,
             "resolved_id": d["doi"],
             "found":       True,
             "title":       d.get("title", "N/A"),
+            "authors":     authors,
+            "authors_complete": authors_complete,
+            "authors_truncated": authors_truncated,
+            "provider_record": d,
             "journal":     d.get("journal_name", "N/A"),
             "year":        d.get("year", "N/A"),
             "is_oa":       d.get("is_oa", False),
