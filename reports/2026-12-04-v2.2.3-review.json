@@ -1,0 +1,986 @@
+{
+  "date": "2026-12-04",
+  "timezone": "Asia/Taipei",
+  "version": "2.2.3",
+  "review_status": "completed_with_findings",
+  "findings_by_severity": {
+    "P2": 7,
+    "P3": 1
+  },
+  "confirmed_new_2_2_3_regressions": 0,
+  "lineage_evidence": "Core and batch cases replayed on 2.2.2; provider implicated expressions compared with preserved 2.2.2 source.",
+  "findings": [
+    {
+      "severity": "P2",
+      "title": "Cache validation ignores current metadata and can bypass a newly conflicting DOI",
+      "classification": "pre-existing missed issue; reproduced on preserved 2.2.2 source, not introduced by 2.2.3",
+      "file": "skill/scripts/research_common.py",
+      "line_start": 761,
+      "line_end": 764,
+      "related_entrypoint": "skill\\scripts\\core_search.py:569",
+      "minimal_reproduction": "Through real core_search.download_pdf, download a PDF with primary DOI A using core_id 987654321, title T and metadata DOI A. Invoke download_pdf again with the same core_id and title but current metadata DOI B. Do not edit the PDF or sidecar.",
+      "observed": "Second invocation returns True with zero new HTTP calls, cache_hit=true and identity_verified, while requested_id is DOI B and observed_dois contains only DOI A. Running the real validator with current metadata returns identity_mismatch.",
+      "expected": "A cache hit must check current expected identity and cannot override a primary DOI conflict solely because historical metadata validated the bytes.",
+      "impact": "Corrected/enriched provider metadata can leave an old wrong PDF marked as the verified current article, bypassing the shared rejection used on a fresh download. CORE uses stable work ID paths; PubMed similarly uses PMID paths.",
+      "regression_gap": "Existing cache tests cover revision, nested shapes, hash and policy but reuse the same expected metadata; no unchanged-file/unchanged-sidecar replay after current metadata changes.",
+      "evidence": [
+        "results.json:core_current_doi_bypasses_cache_validation",
+        "http_ledger.json",
+        "core-cache-context",
+        "previous_results.json:core_current_doi_bypasses_cache_validation"
+      ],
+      "suggested_regression": "Same stable provider ID and title with DOI A then B must not return verified cache hit; unchanged metadata must still reuse cache; absent current metadata during resume must preserve the documented historical-evidence behavior.",
+      "reviewer_id": "CORE-01",
+      "id": "R223-01",
+      "reviewer": "core",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/core"
+    },
+    {
+      "severity": "P2",
+      "title": "A surname appearing only in the title is counted as independent first-author evidence",
+      "classification": "pre-existing missed false positive within the documented heuristic; reproduced on preserved 2.2.2 source, not introduced by 2.2.3",
+      "file": "skill/scripts/pdf_evidence.py",
+      "line_start": 93,
+      "line_end": 96,
+      "minimal_reproduction": "Expected title 'Long-term stability of a continuous separation process', authors ['Jane Long'], DOI 10.5555/core.target; real PDF text has that title, author 'Bob Jones', and no DOI or ArXiv ID. Download and validate the real PDF bytes.",
+      "observed": "first_author_match=true, title_match=true, doi_match=false, identity_status=identity_verified and a nonempty resolved_id. The only occurrence of Long is the title's ordinary adjective.",
+      "expected": "The title occurrence cannot simultaneously establish missing author identity; without matching identifier or independent author evidence this must remain needs_review.",
+      "impact": "Titles containing common surnames such as Long can turn a document with a visibly different author into a verified target article even without identifier evidence.",
+      "regression_gap": "Existing author-negative fixtures use Smith versus Jones and titles lacking Smith. They never check whether the sole matching surname token came from the matched title itself.",
+      "evidence": [
+        "results.json:surname_only_in_title",
+        "artifacts/surname_only_in_title.fixture.pdf",
+        "artifacts/surname_only_in_title.pdf.json",
+        "previous_results.json:surname_only_in_title"
+      ],
+      "suggested_regression": "The Long-term/Jane Long/Bob Jones fixture must remain needs_review; the same title with a genuine J. Long author line must verify. Preserve the existing comma-name and Unicode controls.",
+      "reviewer_id": "CORE-02",
+      "id": "R223-02",
+      "reviewer": "core",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/core"
+    },
+    {
+      "severity": "P2",
+      "title": "A wrapped DOI citation after Introduction rejects the correct target PDF",
+      "classification": "pre-existing missed issue; reproduced on preserved 2.2.2 source, not introduced by 2.2.3",
+      "file": "skill/scripts/pdf_evidence.py",
+      "line_start": 53,
+      "line_end": 58,
+      "minimal_reproduction": "Real PDF has target primary DOI, correct title and A. Smith, then Introduction and prose split as 'The baseline method is described at\\nhttps://doi.org/10.5555/core.other\\nand was used in our experiment.'.",
+      "observed": "The actual validation/storage pipeline raises InvalidPdfError and rejects the PDF. The same citation kept inline is accepted and identity_verified.",
+      "expected": "A DOI URL in a recognized body section must not be promoted to publication-header identity merely because PDF line wrapping leaves it at the start of a line.",
+      "impact": "Legitimate target PDFs with line-wrapped scholarly links in their abstract/introduction are rejected; the failure depends on extraction layout rather than article identity.",
+      "regression_gap": "Current tests cover prose prefix on the same line and journal-name DOI banners after Introduction, but not a standalone wrapped DOI URL after the same recognized body heading. before_body only scopes the known-venue branch.",
+      "evidence": [
+        "results.json:wrapped_body_citation",
+        "results.json:inline_body_citation",
+        "artifacts/wrapped_body_citation.fixture.pdf",
+        "artifacts/inline_body_citation.pdf.json",
+        "previous_results.json:wrapped_body_citation"
+      ],
+      "suggested_regression": "Compare otherwise identical inline and line-wrapped body citations after Abstract/Introduction, preserving genuine conflicting publication-header rejection. Treat ambiguous body-only evidence conservatively rather than declaring an identity mismatch.",
+      "reviewer_id": "CORE-03",
+      "id": "R223-03",
+      "reviewer": "core",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/core"
+    },
+    {
+      "severity": "P2",
+      "classification": "confirmed_bug",
+      "lineage": "pre_existing_in_2.2.2",
+      "title": "PubMed emits ambiguous reversed personal names into bibliography exports",
+      "locations": [
+        {
+          "path": "skill/scripts/pubmed_search.py",
+          "line": 203,
+          "end_line": 211
+        }
+      ],
+      "expected": "Keep LastName and ForeName meaning, using Given Family or Family, Given so bibliography and author matching can interpret the same person.",
+      "actual": "Raw XML LastName=Smith, ForeName=Alice becomes Smith Alice. Actual BibTeX has author={Smith Alice ...}; same-author Crossref Alice Smith creates an authors conflict during real merge_records.",
+      "impact": "Ordinary valid PubMed records produce wrong family-name interpretation in BibTeX and spurious cross-provider author conflicts.",
+      "evidence": [
+        "runs/matrix_pubmed_normal/run.json",
+        "pubmed-author-semantics.json",
+        "probe.py"
+      ],
+      "regression_gap": "Existing PubMed fixtures assert preservation of Initials and full lists, and older suites explicitly expect family-first names without a comma, but do not check surname semantics against export grammar or another provider.",
+      "reviewer_id": "PROV-01",
+      "id": "R223-04",
+      "reviewer": "providers",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/providers"
+    },
+    {
+      "severity": "P2",
+      "classification": "confirmed_bug",
+      "lineage": "pre_existing_in_2.2.2",
+      "title": "Crossref and OpenAlex claim complete authors after missing author names are dropped",
+      "locations": [
+        {
+          "path": "skill/scripts/discovery_search.py",
+          "line": 77,
+          "end_line": 88
+        },
+        {
+          "path": "skill/scripts/discovery_search.py",
+          "line": 114,
+          "end_line": 124
+        }
+      ],
+      "expected": "Any unrenderable supplied author slot must keep authors_complete false; a nonempty parsed author list without accounting for dropped supplied slots does not prove completeness.",
+      "actual": "Both raw fixtures contain two author slots and normalize to one named author while authors_complete remains true.",
+      "impact": "Machine-readable completeness evidence becomes false and can affect merge preference and user citation review.",
+      "evidence": [
+        "runs/discovery_authors_crossref/run.json",
+        "runs/discovery_authors_openalex/run.json",
+        "probe.py"
+      ],
+      "regression_gap": "The 2.2.3 author regressions cover legacy HF/S2/SerpAPI/publisher paths, but omit equivalent incomplete author slots in the two discovery adapters.",
+      "reviewer_id": "PROV-02",
+      "id": "R223-05",
+      "reviewer": "providers",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/providers"
+    },
+    {
+      "severity": "P2",
+      "classification": "confirmed_bug",
+      "lineage": "pre_existing_in_2.2.2",
+      "title": "Provider item schemas still permit fabricated N/A papers and false empty success",
+      "locations": [
+        {
+          "path": "skill/scripts/core_search.py",
+          "line": 182,
+          "end_line": 190
+        },
+        {
+          "path": "skill/scripts/gscholar_search.py",
+          "line": 282,
+          "end_line": 291
+        },
+        {
+          "path": "skill/scripts/hf_search.py",
+          "line": 50,
+          "end_line": 62
+        },
+        {
+          "path": "skill/scripts/ieee_search.py",
+          "line": 168,
+          "end_line": 177
+        },
+        {
+          "path": "skill/scripts/springer_search.py",
+          "line": 111,
+          "end_line": 115
+        },
+        {
+          "path": "skill/scripts/tandf_search.py",
+          "line": 112,
+          "end_line": 116
+        },
+        {
+          "path": "skill/scripts/wiley_search.py",
+          "line": 112,
+          "end_line": 116
+        },
+        {
+          "path": "skill/scripts/pubmed_search.py",
+          "line": 138,
+          "end_line": 146
+        }
+      ],
+      "expected": "Reject or explicitly omit invalid records with evidence; a missing required collection must not equal a legitimate empty result.",
+      "actual": "A correctly shaped list containing {} yields exit0/status ok and exported title N/A with no identifiers in CORE, Google Scholar SerpAPI, HF query API, IEEE official API, and Springer/T&F/Wiley Crossref. PubMed {esearchresult:{count:\"1\"}} without idlist exits0 with no records.",
+      "impact": "Schema drift or incomplete service responses appear as successful bibliography output or successful no-match searches, hiding incomplete retrieval.",
+      "evidence": [
+        "matrix-results.json",
+        "runs/matrix_core_malformed/run.json",
+        "runs/matrix_gscholar_malformed/run.json",
+        "runs/matrix_hf_malformed/run.json",
+        "runs/matrix_ieee_malformed/run.json",
+        "runs/matrix_springer_malformed/run.json",
+        "runs/matrix_tandf_malformed/run.json",
+        "runs/matrix_wiley_malformed/run.json",
+        "runs/matrix_pubmed_malformed/run.json",
+        "probe.py"
+      ],
+      "regression_gap": "Existing tests reject outer envelopes and explicit error messages, but do not enforce minimum useful per-item metadata or require PubMed idlist.",
+      "reviewer_id": "PROV-03",
+      "id": "R223-06",
+      "reviewer": "providers",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/providers"
+    },
+    {
+      "severity": "P2",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "title": "Interrupted batch cannot resume after its child has written a manifest",
+      "file": "skill/scripts/paper_research.py",
+      "line_start": 148,
+      "line_end": 151,
+      "related_lines": [
+        176,
+        202,
+        255,
+        332,
+        350,
+        357
+      ],
+      "contract": "Ordinary resume must progress unfinished jobs while preserving child evidence.",
+      "trigger": "Interrupt parent after provider child commits its manifest and before parent job history/status is checkpointed. The saved job remains pending or has only previous attempts.",
+      "actual": "Resume derives the same attempt from len(history)+1, sees the existing child file, raises ResearchError and returns 2. Repeating --resume gives the same error without invoking a provider. Later jobs cannot progress.",
+      "expected": "Preserve orphan evidence and recover/validate it or allocate the next unused attempt; record interruption as a failed attempt without blocking all future resume.",
+      "minimal_reproduction": "audit_docs_release.py interrupted_runner writes valid normalized child evidence then raises KeyboardInterrupt; two normal resumes exit 2 and zero run_tree calls. Native CLI replay against preserved fixture confirms the same on 2.2.2 and 2.2.3.",
+      "evidence": [
+        "interrupted_resume.json",
+        "subprocess-reproductions.json",
+        "previous-version-comparison.json",
+        "sandbox-v2/batch-interrupted.json"
+      ],
+      "regression_gap": "Existing tests cover fully checkpointed success/failed resume, timeout evidence, unique filenames across separate batches. None interrupt between child commit and parent checkpoint.",
+      "preexisting_evidence": "execute_job is text-identical between before-source 2.2.2 and active 2.2.3, lines 146-204.",
+      "reviewer_id": "DOCREL-223-01",
+      "id": "R223-07",
+      "reviewer": "docs-release",
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/docs-release"
+    },
+    {
+      "severity": "P3",
+      "status": "confirmed_open",
+      "introduced_in_2_2_3": false,
+      "title": "Malformed saved batch shapes escape the controlled CLI error contract",
+      "file": "skill/scripts/paper_research.py",
+      "line_start": 255,
+      "line_end": 259,
+      "related_lines": [
+        313,
+        377
+      ],
+      "contract": "Invalid saved request inputs should fail with controlled argument/state error (2), without unhandled tracebacks or mutation.",
+      "trigger": "--plan --resume with JSON [] ; or schema_version=1/kind=batch without request; or a nominal batch with jobs:null.",
+      "actual": "AttributeError, KeyError or TypeError escapes cli() because only RuntimeError/OSError/ValueError are caught. Native subprocess exits 1 with traceback instead of the documented controlled exit 2.",
+      "expected": "Validate top-level object and required nested request/jobs fields, then emit one controlled invalid-manifest error. This is one schema-validation issue, not three findings.",
+      "minimal_reproduction": "subprocess-reproductions.json contains each exact command, exit and stderr; sandbox-v2/malformed-batch-*.json are minimal fixtures.",
+      "evidence": [
+        "malformed_batch.json",
+        "subprocess-reproductions.json",
+        "previous-version-comparison.json"
+      ],
+      "regression_gap": "Existing offline error test uses missing-batch.json (FileNotFoundError); no valid-JSON wrong-shape cases.",
+      "preexisting_evidence": "2.2.2 has the same shallow report check at lines 247-251 and exception types at 365; direct subprocess reproduction confirms all three failures.",
+      "reviewer_id": "DOCREL-223-02",
+      "id": "R223-08",
+      "reviewer": "docs-release",
+      "raw_evidence_directory": "audits/20261204-v223-reaudit/docs-release"
+    }
+  ],
+  "coverage": [
+    {
+      "path": "skill/SKILL.md",
+      "sha256": "018cc9b5445f21969d6f8f19fd6f7af37082ab8bc8edb924c4146a754414d868",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/agents/openai.yaml",
+      "sha256": "f9f8e86177679fb7dfdc8e14346acd3f882d956428be11efa320027bd97bfbfa",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/api-keys.md",
+      "sha256": "1a99cb1f234e852c51612d26e46706513b34434cb7714c05aed81451c07c3f2c",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/databases.md",
+      "sha256": "cdcb5cc03a2123037fec61a43db5d986fd7896ba50dcd5b5e9841adc34862921",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/discovery.md",
+      "sha256": "0b95e3a4f0bdbb876c0ec4405a781dc64bc036ce0ae8992f531bebde410e5ff7",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/env-template.env",
+      "sha256": "b2b471ddef9ad6a8d7b304425a0d89205ce3e0f70a467286276344624980a7a2",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/install-config.md",
+      "sha256": "379a9c7c65e7c0b87e1fc0c48c62c97a71f0489e9e169f7d58c01b5aebc3c022",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/s2-api.md",
+      "sha256": "f191d438f8a045d5b7a46d3ed25f13ef779cdd94bb389d4a3a6346b3500e5e67",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/references/validation.md",
+      "sha256": "6d352006c51b4ee8be18a21078d4e67c78544a4ec683bad2756e7a872b2c8e92",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "contract review"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/acl_search.py",
+      "sha256": "cb40d089017a47c9b41d87645906a62044be4bc99348bc5479158b58ccf190eb",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/arxiv_download.py",
+      "sha256": "eb73439a7563ce8621b914975679f638f6c8584d8bdee0971a6c24ffe49a98be",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/core_search.py",
+      "sha256": "208eefc38f979fed6220a26065cc67567af66d1cb6a7886714bcadb8f7b415e0",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/crossref_search.py",
+      "sha256": "483fc259038227e6ff46cb54557de59c31146bd2a8cafbb11d3b5c673e6e1639",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/discovery_search.py",
+      "sha256": "4b42e0ea55b6dfc6c2d61aef84b38f616038c29e7315755bacc6458fcb289696",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/elsevier_search.py",
+      "sha256": "59c11ce3353b9c4599e33b186540592916a84c5d06e5de049be5474bc9e842b4",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/env_loader.py",
+      "sha256": "47c16ed6fcb1301cf80ff2763a7da5dcdd5ba6aa5ada40d7f3163b3b8f58904c",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "provider-facing shared implementation sections; ownership remains core reviewer"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/github_search.py",
+      "sha256": "43dc86bd5ccce49165f7b73a923059381910e898f3b63861002a2f42935b1fc3",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/gscholar_search.py",
+      "sha256": "96770ab9a7f2821bc6f9c0b4fd2b27ef13b283c6be9a125881b5f1b55bbedfe3",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/hf_search.py",
+      "sha256": "e8a4c803a910ee4c0b786abad5f3d9f4a96868293ded9ab4664cabb121db08b4",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/http_state.py",
+      "sha256": "a5365583d8a0cd13a412e1abc45e8d839b071159e825cd29480d57b32dbdd960",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/ieee_search.py",
+      "sha256": "13ed3df1c75708f7a4945708ea19a3aac7faa34d29c8fa6f09fc28d48809cbf6",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/manage_skill.py",
+      "sha256": "0d9e06ac24373aed801627d9483b8b11460ceb63a21c9211251cc61190cd37cc",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/openalex_search.py",
+      "sha256": "a137d164244b3c93a11483b15c42e2d75f31b46563a2a96703903fdf84455176",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/paper_research.py",
+      "sha256": "31d7d78eb189d79bde75305add0742157005a6c1f5cc00beac71fd2fbc8afca5",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/pdf_evidence.py",
+      "sha256": "badda5330836ef68288f0270f7532a06b8a6ae334ab5718121ad5e69ca779930",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "provider-facing shared implementation sections; ownership remains core reviewer"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/process_runner.py",
+      "sha256": "16da35721d0508f1a598a0305d67f18a80c37106e1eec7d9df1c843e1481f409",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/pubmed_search.py",
+      "sha256": "badc55208c8596127ba3c3d9c108f0fd74562be9c7498358ade07de232743455",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/requirements-lock.txt",
+      "sha256": "5d1ab0b8e306fabfd68f49020a88104928047ae5c5d54de6c3400ea7c1a93856",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/requirements-test.txt",
+      "sha256": "58c41fc8e580ddc48764c700aafdeaf03472294bd8790196de2df8caa1a8d065",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/requirements.txt",
+      "sha256": "777733f941edea60f830a7d62c54a0d53f6a5dd0119b3fec3d2fdfa612c0d517",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/research_capabilities.py",
+      "sha256": "858cdff3bf428948589161d4c4cbeff985bdc173e6fe08de255055cc899b717f",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/research_cli.py",
+      "sha256": "019aeb44e1d3d717c515e8ec5711836745d28bec310b5b2d93fb2f2b3670b538",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "provider-facing shared implementation sections; ownership remains core reviewer"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full content plus relevant contract probes"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/research_common.py",
+      "sha256": "8f379d268e553f1547fa67f7707309a530cb473c53ee97fffd0623833864bc76",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "provider-facing shared implementation sections; ownership remains core reviewer"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/research_identifiers.py",
+      "sha256": "9de874b29fd65e067021acd82fffbaea9ece07451059755e01d16554785ef8dc",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/research_records.py",
+      "sha256": "fe86553cc6a873312941497b5edb3471a0895fd4f68a21cb48e525928397c877",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "providers",
+          "scope": "provider-facing shared implementation sections; ownership remains core reviewer"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/s2_access.py",
+      "sha256": "dcfdd5ec684372c01ce6b288952f3505c48c795c2e2edc674dcd666742ac2136",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/s2_fallback.py",
+      "sha256": "81936820a6bf8120e45ad44b988f7ab88e2577b6bc0d5ef84d2f0717aac984ac",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/s2_search.py",
+      "sha256": "f71a18f9755d1cc68219e6e403d9c14a8f6dc005e91d36af0b2abf16435e923d",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/springer_search.py",
+      "sha256": "c0aa19e7b77fdfda3ab52e19604a6033373256b116d7fafa7bf811e4b37d4764",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/tandf_search.py",
+      "sha256": "7887aa0eb128abaf0e2fc8fcb0227b3bd16eb43ad044ee3b4a60c2a92bbb240f",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/unpaywall.py",
+      "sha256": "c63a65da1c142be271cfcc3b27af7ddc3f4bd3fbde00f87e10fa747a3d375744",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/scripts/wiley_search.py",
+      "sha256": "bc92b91199702f05187b53a2d03b8809dde4ee5c2a3de174659cb8ab2c604079",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "static route/parser/dispatch review and targeted offline evidence"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_core_release.py",
+      "sha256": "645cb096ce45dd1c8552b316ab2f415815bb86a4f129c8a814e8387e39eda873",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_portable_features.py",
+      "sha256": "ed81a21d80bda6e761f8b3b810a0b63d55888039b14a94d739d0c23a0e92165e",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_provider_regressions.py",
+      "sha256": "36eebaf644c2657c4b8e771eb387d364c16dd80b1fd21bb3f9edffba031b330a",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "bounded full-file read after independent cases; no new hypotheses or test rerun"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_provider_release_a.py",
+      "sha256": "653be72d0243dbbc1f1aa41d4954c6d65a87d02669c0bcbeca335527fcfa90ee",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "bounded full-file read after independent cases; no new hypotheses or test rerun"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_provider_release_b.py",
+      "sha256": "4193e9d4bbe5dc9ac59d1ca5605c9d255fb5900ba5d3045b41167a9ba4a452b0",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "bounded full-file read after independent cases; no new hypotheses or test rerun"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_220.py",
+      "sha256": "f1e510a64f5a9dcbb634ac349346be9985a6387af3c20615a85e75e298847a1f",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_221_core.py",
+      "sha256": "30fe019ba4b6c77ee48876fc39038bf4ed7e59f26ea7ee915f4a0299e0a8b9db",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_221_discovery.py",
+      "sha256": "1a727ec4bcbc5090a803d70be27c4236d25d1cb7e8992fb304c6d16718a3ef58",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_221_providers.py",
+      "sha256": "e92c4e8b491be85f2e54860a5019cf23eedd18af912746550422367ea1042055",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "bounded full-file read after independent cases; no new hypotheses or test rerun"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_222_core.py",
+      "sha256": "cdd44b00456fa266869693478af28ed95fa150c99e70bc1f818cb33222efd7a9",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_222_discovery.py",
+      "sha256": "17f592b34337d5aa7199b28dcfb1cc5ad003106e1fb1b773a5c9b13af8466fa9",
+      "reviews": [
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_222_providers.py",
+      "sha256": "4d4da707df85449ab4604ada95c59a4886aed7a5442f82a21a074c115b420411",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "post-freeze relevant regression fixtures and assertions"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_223_core.py",
+      "sha256": "5e91bb19a01ffdf4246fd309e1d7ef09503737923db3236ff38dbc7b1be68e82",
+      "reviews": [
+        {
+          "reviewer": "core",
+          "scope": "full file"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_223_discovery.py",
+      "sha256": "addda9b9ac278ac95aa7866d7ddffc905be60219d8d7446925e5e25a4dfab812",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "post-freeze relevant regression fixtures and assertions"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_release_223_providers.py",
+      "sha256": "4657f31ba69796617937ae39945de39f53f7d8bcbdad2daeb4f3bf5fb28abc70",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "post-freeze relevant regression fixtures and assertions"
+        },
+        {
+          "reviewer": "docs-release",
+          "scope": "full source read; original suite execution owned by root"
+        }
+      ]
+    },
+    {
+      "path": "skill/tests/test_s2_resilience.py",
+      "sha256": "ab52bf5078116f5cdcaa539b335dba3e110472af9057fe431af3d772562c1877",
+      "reviews": [
+        {
+          "reviewer": "providers",
+          "scope": "bounded full-file read after independent cases; no new hypotheses or test rerun"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "repository_suite": {
+      "tests": 332,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": true
+    },
+    "core_scenario_records": 33,
+    "provider_cli_probes": 65,
+    "provider_normal_controls": 16,
+    "provider_empty_controls": 16,
+    "document_commands_parsed": 82,
+    "installer_scenarios_passed": 3,
+    "guide_acceptance_selftests_passed": 17,
+    "powershell_blocks_parsed": 13,
+    "source_files_covered": 58,
+    "share_sha256": "894ca3c811d23da481981f433f39c7024ce9341b74c17af71bc709a9ef422a3d"
+  },
+  "repository": {
+    "initial_commit": "76cf55096ae4fe9415347a11321b4e9769509360",
+    "branch": "main",
+    "remote_configured": false,
+    "source_matches_active_and_release": true,
+    "active_installation": "~/.agents/skills/ipse-paper-research",
+    "config": "~/AppData/Local/ipse-paper-research/.env",
+    "config_unchanged": true,
+    "original_release_files_preserved": 25,
+    "legacy_files_moved_unchanged": 6,
+    "raw_audits_and_data_ignored": true
+  },
+  "limits": [
+    "No live API/key/entitlement retest",
+    "No native macOS/Linux or another physical-computer installation",
+    "Coverage inventory and passing suite are not exhaustive correctness guarantees",
+    "Confirmed findings are reviewed, not fixed in this task"
+  ],
+  "not_counted_as_confirmed_findings": [
+    "Archive case/normalized-path/symlink hardening for hypothetical non-release archives",
+    "Optional Unpaywall z_authors enrichment",
+    "Documented five-author cap with incomplete flags",
+    "Arbitrary manually altered sidecars without a natural production trigger",
+    "Unproven curl error resource impact"
+  ]
+}

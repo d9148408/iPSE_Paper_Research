@@ -4,6 +4,8 @@
 
 目前版本為 **2.2.3**。本 repository 於 2026-12-04 以正式安裝與已發行技能 ZIP 逐檔一致的內容建立原始碼基線。
 
+本次複審確認仍有待修正缺陷，詳見 [2.2.3 複審報告](reports/2026-12-04-v2.2.3-review.md)。原版程式與發行包保持不變，供後續修正及回歸比對。
+
 - [技能使用說明](skill/SKILL.md)
 - [2.2.3 最終分享包](dist/ipse-paper-research-2.2.3-share.zip)
 - [接收端安裝指令](dist/2.2.3/INSTALL_AGENT_zh-TW.md)
