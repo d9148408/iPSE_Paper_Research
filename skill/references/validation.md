@@ -89,6 +89,10 @@ The PDF validation revision remains `article-evidence-v5`: this release extends 
 
 Reproduce the original mixed Crossref payload and interrupted batch workflow, verify partial/final exports and source call counts, and retain the original Windows failure evidence. Record source/extracted/installed suite results separately from live public API responses. PDF schema and `article-evidence-v5` identity policy are unchanged.
 
+## 2.2.7 attribution and release verification
+
+This release adds the developer attribution to SKILL.md and the installation documentation and updates the release/version metadata. Search, download, PDF evidence, configuration and retry behavior remain unchanged from 2.2.6. The existing 451 tests are retained without modification; this documentation update adds no behavior-specific tests. Record fresh source and extracted-package suite results, installation checks, manifest hashes, guide acceptance and reproducible packaging for 2.2.7. Preserve earlier archives and the dedicated private configuration.
+
 ## Live checks (opt-in)
 
 `test_s2_resilience.py` exercises credential-free requests, total attempt/wait bounds, numeric/date retry deadlines, pacing, explicit fallback provenance, incompatible-filter rejection, DOI download-policy forwarding, batch option persistence and source cooldowns. These deterministic tests do not establish a provider's current availability. S2-specific live examples and receiving-computer requirements are in [s2-api.md](s2-api.md).

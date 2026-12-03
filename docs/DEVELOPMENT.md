@@ -19,7 +19,7 @@ python -B -X utf8 -m unittest discover -s skill/tests -v
 python -B -X utf8 skill/scripts/paper_research.py --capabilities
 ```
 
-2.2.6 的完整 suite 共 451 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
+2.2.7 的完整 suite 共 451 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
 
 保存 interpreter／依賴版本、來源雜湊、實際測試 log、pass/fail/skip 數。原始證據存於被忽略的 `audits/<日期與任務>/`，僅將去除私密資訊的結果摘要放入 `reports/`。離線通過不能代替遠端 API、訂閱權限或其他電腦的實測。
 
@@ -38,4 +38,4 @@ python -B -X utf8 skill/scripts/paper_research.py --capabilities
 
 依專案 `.gitignore` 將新版本發行路徑加入允許清單，再明確 stage 檔案、檢視 diff 與機密掃描。公開 repository 為 `https://github.com/d9148408/iPSE_Paper_Research`；發佈範圍見 [專案結構](PROJECT_LAYOUT.md)。第一次推送須掃描所有可達 Git 歷史與 ZIP 內層，後續推送亦須檢查新增內容。`.gitignore` 不會移除已追蹤檔案或舊 commit 中的機密。不要提交原始 HTTP 回應、搜尋結果、下載 PDF 或本機設定。
 
-單純更新 repository 根目錄說明、相依套件入口及維護文件，不重新封裝已發行的 2.2.6；`skill/` 的任何變更則須重新驗證並升版。保留正式回歸測試；清理 `audits/` 時只移除可重建的快取、已確認與保留發行包一致的解壓副本及不再需要的重複測試結果，保留原始失敗證據與驗證紀錄。不要整體搬動既有 Windows 虛擬環境。
+單純更新 repository 根目錄說明、相依套件入口及維護文件，不重新封裝已發行版本；`skill/` 的任何變更則須重新驗證並升版。即使只修改技能署名或安裝文件，也應建立新版本及新的 ZIP、指南、校驗檔，保留舊版原檔。保留正式回歸測試；清理 `audits/` 時只移除可重建的快取、已確認與保留發行包一致的解壓副本及不再需要的重複測試結果，保留原始失敗證據與驗證紀錄。不要整體搬動既有 Windows 虛擬環境。

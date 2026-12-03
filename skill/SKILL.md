@@ -3,7 +3,9 @@ name: ipse-paper-research
 description: "Search academic papers and retrieve legally accessible PDFs across scholarly providers; manage this toolkit's configuration, bibliography exports, batches, and installation."
 ---
 
-# iPSE Paper Research 2.2.6
+# iPSE Paper Research 2.2.7
+
+本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
 
 Use the scripts bundled beside this SKILL.md. This package is agent-neutral: select one installation directory using the target agent's actual skill or tool configuration. If the agent supports SKILL.md, register this directory once. Otherwise register the bundled Python CLI as a tool and provide these instructions to the agent. Keep one active installation and one registration per execution environment; backups belong outside all discovery roots. Never rely on the original author's username, Python location, project directory, or credentials.
 

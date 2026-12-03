@@ -1,0 +1,81 @@
+{
+  "version": "2.2.7",
+  "date": "2026-12-04",
+  "change_kind": "attribution_and_version_metadata",
+  "attribution": "逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）",
+  "changed_skill_files": [
+    "SKILL.md",
+    "references/install-config.md",
+    "references/validation.md",
+    "scripts/manage_skill.py",
+    "scripts/research_cli.py"
+  ],
+  "code_changes_version_only": true,
+  "existing_tests_unchanged": true,
+  "source_suite": {
+    "tests": 451,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 451,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "installed_checks": {
+    "formal_files": 67,
+    "hashes_match_archive": true,
+    "offline_doctor": true,
+    "offline_capabilities": true,
+    "offline_plan": true,
+    "manifest_version": "2.2.7",
+    "third_full_suite": false
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "receiver_cutover_rehearsed_this_run": false
+  },
+  "packaging": {
+    "files": 67,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "single_active_installation": true,
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 37
+  },
+  "artifacts": {
+    "inner": "dist/2.2.7/ipse-paper-research-2.2.7.zip",
+    "inner_sha256": "c440a8d451372e0c431858d4bd9bc4faabe4f6ffac4ac28a02cd1a916f340e99",
+    "inner_bytes": 315950,
+    "guide": "dist/2.2.7/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "0932168b93d96a81b773f43a61b011acaea0595c2e3518290ca217bd9919c3e6",
+    "checksum": "dist/2.2.7/ipse-paper-research-2.2.7.sha256",
+    "checksum_sha256": "8d6808a87f72dca56cfee39960d9e02fbeb6d437b83df3d99b4618d107cd4bcf",
+    "share": "dist/ipse-paper-research-2.2.7-share.zip",
+    "share_sha256": "5cac3d9adf3bdd316084dd36f4ecf163daa8b6f91019203e42b7fa01543a3929",
+    "share_bytes": 320985
+  },
+  "platform": "Windows / Python 3.12.5",
+  "skill_format_valid": true,
+  "pip_check": true,
+  "python_syntax_files": 55,
+  "limitations": [
+    "No live API/key/full-text entitlement revalidation in this documentation release.",
+    "No native macOS/Linux or separate-computer installation executed.",
+    "Installed copy was verified by hashes and CLI checks, not a third full-suite run."
+  ]
+}

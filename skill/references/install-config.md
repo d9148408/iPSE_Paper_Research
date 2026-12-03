@@ -1,5 +1,7 @@
 # Portable installation and packaging
 
+本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
+
 Choose one installation directory from the target agent's actual configuration; no product-specific directory is assumed. Keep the package intact and register it once. Backups and ZIPs belong outside every active skill/tool discovery directory. Provider availability depends on the execution environment's network and credentials.
 
 ## Agent integration
@@ -49,8 +51,8 @@ For full release verification, install the test dependencies and require zero fa
 ## Release archive
 
 ```bash
-<python> <skill>/scripts/manage_skill.py package --output <outside-skill>/ipse-paper-research-2.2.6.zip
-<python> <skill>/scripts/manage_skill.py verify <outside-skill>/ipse-paper-research-2.2.6.zip
+<python> <skill>/scripts/manage_skill.py package --output <outside-skill>/ipse-paper-research-2.2.7.zip
+<python> <skill>/scripts/manage_skill.py verify <outside-skill>/ipse-paper-research-2.2.7.zip
 ```
 
 The packager includes only skill instructions, scripts, references, UI metadata and tests. It rejects private .env files, nonempty config templates, unexpected artifacts, machine-specific paths and configured private values. It omits bytecode caches. Every included file has SHA-256 and byte count in `package-manifest.json`; ZIP timestamps are fixed for reproducibility. Never distribute local audit directories, downloaded PDFs, logs, real configuration, or virtual environments. Repackaging an unpacked archive is supported; its old generated package-manifest is replaced.
