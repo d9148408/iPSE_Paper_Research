@@ -13,7 +13,7 @@
 在技能探索目錄之外建立 Python 3.11+ 環境，並使用該環境的實際 interpreter 路徑。以下命令從 repository 根目錄執行；`python` 代表選定的 interpreter：
 
 ```text
-python -m pip install -r skill/scripts/requirements.txt -r skill/scripts/requirements-test.txt
+python -m pip install -r requirements-dev.txt
 python -m pip check
 python -B -X utf8 -m unittest discover -s skill/tests -v
 python -B -X utf8 skill/scripts/paper_research.py --capabilities
@@ -34,4 +34,8 @@ python -B -X utf8 skill/scripts/paper_research.py --capabilities
 5. 更新 Agent 通用安裝指南及 checksum；分享 ZIP 只含同版指南、技能 ZIP、checksum 三檔。
 6. 核對唯一正式安裝及實際註冊入口；原有發行包保留。
 
-依專案 `.gitignore` 將新版本發行路徑加入允許清單，再明確 stage 檔案、檢視 diff 與機密掃描。Git repository 目前只有本機歷史；遠端設定、push 與發布由後續明確任務處理。
+根目錄 `requirements.txt` 引用技能內的 runtime pins；`requirements-dev.txt` 再加入測試依賴，避免維護兩份不同版本清單。前者適合執行工具，後者適合完整回歸。這些直接依賴有固定版本，但不代表所有傳遞依賴均已鎖定。
+
+依專案 `.gitignore` 將新版本發行路徑加入允許清單，再明確 stage 檔案、檢視 diff 與機密掃描。公開 repository 為 `https://github.com/d9148408/iPSE_Paper_Research`；發佈範圍見 [專案結構](PROJECT_LAYOUT.md)。第一次推送須掃描所有可達 Git 歷史與 ZIP 內層，後續推送亦須檢查新增內容。`.gitignore` 不會移除已追蹤檔案或舊 commit 中的機密。不要提交原始 HTTP 回應、搜尋結果、下載 PDF 或本機設定。
+
+單純更新 repository 根目錄說明、相依套件入口及維護文件，不重新封裝已發行的 2.2.6；`skill/` 的任何變更則須重新驗證並升版。保留正式回歸測試；清理 `audits/` 時只移除可重建的快取、已確認與保留發行包一致的解壓副本及不再需要的重複測試結果，保留原始失敗證據與驗證紀錄。不要整體搬動既有 Windows 虛擬環境。

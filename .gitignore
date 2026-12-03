@@ -4,6 +4,8 @@
 !/.gitattributes
 !/README.md
 !/AGENTS.md
+!/requirements.txt
+!/requirements-dev.txt
 !/skill/
 !/docs/
 !/reports/
@@ -36,6 +38,10 @@
 **/.venv/
 **/venv/
 **/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/*.tmp
+**/.ipse-*
 **/*.log
 **/*.pdf
 **/.DS_Store
