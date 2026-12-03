@@ -10,6 +10,7 @@ import argparse
 import inspect
 import math
 import random
+import stat
 import subprocess
 import zlib
 import json
@@ -627,6 +628,65 @@ def pdf_info(data: bytes) -> dict:
     return {'bytes': len(data), 'sha256': sha256(data).hexdigest(), 'pages': pages}
 
 
+_FILE_RETRY_DELAYS = (.05, .1, .2, .4, .75)
+
+
+def _retryable_file_error(error, paths):
+    # MoveFileEx can report ACCESS_DENIED for an open destination, even if
+    # its reader allowed delete sharing. Do not reinterpret all permission
+    # failures as locks, or change a user's read-only attributes/permissions.
+    if sys.platform != 'win32' or getattr(error, 'winerror', None) not in {5, 32, 33}:
+        return False
+    for path in paths:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY:
+            return False
+    return True
+
+
+def _file_operation(operation, paths):
+    """Retry only potentially transient Windows conflicts, at most 1.5s of sleep."""
+    for attempt in range(len(_FILE_RETRY_DELAYS) + 1):
+        try:
+            return operation()
+        except OSError as error:
+            if not _retryable_file_error(error, paths):
+                raise
+            if attempt == len(_FILE_RETRY_DELAYS):
+                error.strerror = (str(error.strerror or 'File operation failed') +
+                    f' (still blocked after {attempt + 1} attempts; check open file handles and write permissions)')
+                raise
+            time.sleep(_FILE_RETRY_DELAYS[attempt])
+
+
+def _replace_file(temporary, path):
+    _file_operation(lambda: os.replace(temporary, path), (temporary, path))
+
+
+def _cleanup_temporary(temporary):
+    if temporary is None:
+        return
+    primary = sys.exception()
+    try:
+        _file_operation(lambda: temporary.unlink(missing_ok=True), (temporary,))
+    except OSError as error:
+        if primary is None:
+            raise
+        detail = f'Temporary cleanup failed; retained {temporary}: {error}'
+        primary.add_note(detail)
+        # CLI callers print str(error), not traceback notes. Keep the original
+        # exception type, errno and paths while making retained files visible.
+        if isinstance(primary, OSError):
+            primary.strerror = str(primary.strerror or 'File operation failed') + '; ' + detail
+        else:
+            primary.args = (str(primary) + '; ' + detail,)
+
+
 def _atomic_write(path: Path, content: bytes):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -634,10 +694,9 @@ def _atomic_write(path: Path, content: bytes):
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".ipse-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(content)
-        os.replace(temporary, path)
+        _replace_file(temporary, path)
     finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
+        _cleanup_temporary(temporary)
 
 
 def validate_pdf_file(path, expected=None):
@@ -713,11 +772,10 @@ def save_pdf(data: bytes, path: Path, source_url="", identity="", provenance=Non
                   'source_url': safe_error(source_url), 'saved_at': datetime.now(timezone.utc).isoformat(),
                   'expected': expected, 'provenance': evidence}
         record = json.loads(safe_error(json.dumps(record, ensure_ascii=False, default=str)))
-        os.replace(temporary, path)
+        _replace_file(temporary, path)
         _atomic_write(path.with_suffix('.pdf.json'), json.dumps(record, ensure_ascii=False, indent=2).encode())
     finally:
-        if temporary and temporary.exists():
-            temporary.unlink()
+        _cleanup_temporary(temporary)
     _record_artifact(path, record, False)
     return record
 

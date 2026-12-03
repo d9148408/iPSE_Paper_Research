@@ -1,0 +1,187 @@
+{
+  "version": "2.2.6",
+  "date": "2026-12-04",
+  "base_commit": "5a73665bdc32e178a89110c33402e6be24ab8ae3",
+  "changes": [
+    {
+      "id": "C226-01",
+      "status": "fixed",
+      "title": "Crossref partial metadata retention",
+      "new_tests": 21
+    },
+    {
+      "id": "W226-01",
+      "status": "fixed_with_historical_attribution_limit",
+      "title": "Bounded Windows atomic file conflict recovery",
+      "new_tests": 21
+    }
+  ],
+  "validation": {
+    "source": {
+      "tests": 451,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "installed": {
+      "tests": 451,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "extracted": {
+      "platform": "win32",
+      "tests_run": 451,
+      "expected_tests": 451,
+      "failures": [],
+      "errors": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "skipped": [],
+      "rejection_reasons": [],
+      "accepted": true
+    },
+    "old_tests_preserved": 409,
+    "new_tests": 42,
+    "crossref_related_tests_before_two_extra_controls": 97,
+    "crossref_final_new_suite_tests": 21,
+    "windows_related_tests": 123,
+    "independent": {
+      "candidate": "2.2.6",
+      "source_files_verified": 67,
+      "frozen_input_hashes_verified": 15,
+      "harness_hashes_verified": 4,
+      "source_round": "final-v226",
+      "source_version": "2.2.6",
+      "checks_passed": 40,
+      "checks_expectation_mismatch": 5,
+      "mismatch_groups": 1,
+      "not_applicable": [
+        "Preserving an already-written interrupted child attempt: the interrupted child had not produced a persistent artifact."
+      ],
+      "confirmed_new_regressions": [],
+      "contract_difference": "Numeric author slot and unrecognizable year are normalized to missing optional fields and retained as useful title/DOI records. The same behavior was observed in installed 2.2.5. Original frozen criteria and five derived record/export-count mismatches are preserved unchanged.",
+      "report": "FINAL_REPORT.md",
+      "evaluation": "runs/final-v226/evaluation.json",
+      "live_provider_or_credentials_tested": false,
+      "source_formal_files": 67,
+      "source_freeze_path": "final_source_freeze_before.json",
+      "source_hashes_before_path": "final_source_hashes_before.json",
+      "source_hashes_after_path": "final_source_hashes_after.json",
+      "source_integrity_check_path": "final_integrity_checks.json",
+      "fixture_harness_check_path": "final_fixture_harness_checks.json",
+      "source_hashes_before_after_identical": true,
+      "source_matches_final_freeze": true,
+      "scripts_byte_identical_to_original_round": true,
+      "frozen_inputs_checked": 15,
+      "frozen_inputs_unchanged": true,
+      "harness_files_checked": 4,
+      "harness_unchanged": true,
+      "same_check_outcomes_as_original_round": true,
+      "original_summary_preserved": "SUMMARY.json",
+      "original_report_preserved": "REPORT.md",
+      "root_contract_assessment": "The frozen evaluator treated unusable optional author slots and an unparseable year as invalid articles. Existing contracts intentionally retain usable title/DOI records with incomplete authors/null year and raw evidence. Two added true-CLI regressions and explicit documentation preserve this behavior; invalid envelopes/items/collections/title/DOI remain errors. The five original derived count differences remain recorded, not rewritten as passing checks."
+    },
+    "acceptance_self_tests": 17,
+    "powershell_blocks": 13,
+    "source_local": true,
+    "installed_local": true,
+    "python_syntax_files": 55,
+    "reproducible": true
+  },
+  "windows_diagnosis": {
+    "confirmed_mechanism": "On this Windows host, an open destination or mapping can make os.replace fail with WinError 5; replacement succeeds after release. An open source yields WinError 32. A read-only destination can also yield WinError 5.",
+    "native_platform": "Windows-11-10.0.26300-SP0",
+    "native_probe_conditions": 6,
+    "historical_holder_identified": false,
+    "historical_limit": "The 2.2.5 event did not record handle owners; no attribution to antivirus or a named process is established.",
+    "retry_codes": [
+      5,
+      32,
+      33
+    ],
+    "attempts": 6,
+    "backoff_seconds": 1.5,
+    "budget_scope": "per replacement or cleanup operation",
+    "unchanged_permissions": true,
+    "permanent_errors_remain_failures": true,
+    "file_pair_atomicity": "PDF and sidecar remain two separate atomic operations; inconsistent evidence must be a cache miss.",
+    "official_references": [
+      "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew",
+      "https://learn.microsoft.com/en-us/windows/win32/fileio/moving-and-replacing-files"
+    ]
+  },
+  "live_public_crossref": {
+    "passed": true,
+    "real_private_config_read": false,
+    "empty_isolated_config": true,
+    "cases": [
+      {
+        "case": "query",
+        "exit_code": 0,
+        "records": 2,
+        "exports": 5,
+        "doi_cross_format": true,
+        "export_sha256": {
+          "catalog-20261203T204402Z-42d8d290.bib": "ee4ab962a35dca063a6137980033777e2921f5dd8cc3b6f7f47233e9f1da5060",
+          "catalog-20261203T204402Z-42d8d290.csv": "6aacb3a2743d18dd771f381d2b8fb38e086276e5d24f51c680b8a1190d71a34b",
+          "catalog-20261203T204402Z-42d8d290.json": "35fd8c20bf6ff6092eda90a4bf3fbed1de0c7d893f9b4b4333f522a266cd7528",
+          "catalog-20261203T204402Z-42d8d290.jsonl": "959055c1ceffd68a12240914d5dd1797989ef4349b42b3660ecf13d041e53fab",
+          "catalog-20261203T204402Z-42d8d290.ris": "d2fe9461c1f09a425b9e185524a0ea2cb79bf8491c4e99a6098e02d9be6f999c"
+        }
+      },
+      {
+        "case": "doi",
+        "exit_code": 0,
+        "records": 1,
+        "exports": 5,
+        "doi_cross_format": true,
+        "export_sha256": {
+          "catalog-20261203T204403Z-3b7567bc.bib": "409dab2d33bf058f6f0e24300d9d411d3267edeceb52d5e4e05a34f4ee0524c2",
+          "catalog-20261203T204403Z-3b7567bc.csv": "2ce8202e29cbcf658bf59021ea4357dfc7cf8342a40974b55037d3f368880e87",
+          "catalog-20261203T204403Z-3b7567bc.json": "8ca393ce9e1084b19965507e3584ac6885ca991d59d39cdd615cf4b010c36007",
+          "catalog-20261203T204403Z-3b7567bc.jsonl": "a9da94792564a156a6d60212be89543cfea8ab87117074e4496c1186fa8c9fb3",
+          "catalog-20261203T204403Z-3b7567bc.ris": "20ae1f7257d5b7ce95233657455d8f4b5692af19c29894515f2a5fe1eceefd8e"
+        }
+      }
+    ]
+  },
+  "delivery": {
+    "version": "2.2.6",
+    "formal_files": 67,
+    "new_tests": 42,
+    "original_tests_preserved": 409,
+    "old_declared_test_methods_preserved": 383,
+    "private_config_unchanged": true,
+    "historical_files_unchanged": 33,
+    "source_installed_extracted_archive_identical": true,
+    "known_private_values_scanned": 11,
+    "known_private_hits": 0,
+    "blank_template": true,
+    "share": "dist/ipse-paper-research-2.2.6-share.zip",
+    "share_sha256": "bed99cf34cb450cb7c165e46af4a09ae1f0d41a327df3103f2ce8533b3028ae9",
+    "share_bytes": 320676,
+    "inner": "dist/2.2.6/ipse-paper-research-2.2.6.zip",
+    "inner_sha256": "fcd951f786dc7031d79876ea8cc4920c124c06eaf34039953cc447f9c6ea6aa9",
+    "inner_bytes": 315423,
+    "guide": "dist/2.2.6/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "f69fb2b31535034f98f3d3148b375aaa2bdb48b6af3c142be0d57d16bbb7c07e",
+    "checksum_sha256": "3318fd248bfaa4bf2822311cafb7a61e7e36220f81764d7c61c39dc202ab3233",
+    "outer_members": 3
+  },
+  "installation": "~/.agents/skills/ipse-paper-research",
+  "configuration": "~/AppData/Local/ipse-paper-research/.env",
+  "boundaries": [
+    "Historical file-holder attribution is unavailable; the error mechanism and recovery are independently reproduced.",
+    "Windows/Python 3.12.5 tested; native macOS/Linux or another computer/agent installation is not claimed.",
+    "This release does not revalidate S2/Wiley credentials or article subscription access."
+  ],
+  "evidence_root": "audits/20261204-v226-fixes",
+  "git_scope": "local commit only; no remote push"
+}

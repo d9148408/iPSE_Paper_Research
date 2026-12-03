@@ -19,7 +19,7 @@ python -B -X utf8 -m unittest discover -s skill/tests -v
 python -B -X utf8 skill/scripts/paper_research.py --capabilities
 ```
 
-2.2.5 的完整 suite 共 409 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
+2.2.6 的完整 suite 共 451 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
 
 保存 interpreter／依賴版本、來源雜湊、實際測試 log、pass/fail/skip 數。原始證據存於被忽略的 `audits/<日期與任務>/`，僅將去除私密資訊的結果摘要放入 `reports/`。離線通過不能代替遠端 API、訂閱權限或其他電腦的實測。
 

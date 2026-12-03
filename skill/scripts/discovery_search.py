@@ -11,6 +11,7 @@ from env_loader import load_env
 from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import (ResearchError, safe_get, metadata_object, metadata_records,
                              positive_int, normalize_doi, require_doi)
+import provider_metadata as metadata
 
 
 class _MetadataText(HTMLParser):
@@ -74,36 +75,44 @@ def object_field(item,key):
 
 
 def crossref_record(item):
-    authors = item.get('author') or []
-    if not isinstance(authors,list):
-        raise ResearchError('Invalid Crossref author list')
-    author_names = []
-    for author in authors:
-        if not isinstance(author, dict):
-            continue
-        name = author.get('name')
-        if not isinstance(name, str) or not name.strip():
-            name = ' '.join(value.strip() for value in (author.get('given'), author.get('family'))
-                            if isinstance(value, str) and value.strip())
-        if name.strip() and name.strip() not in {'N/A', 'None'}:
-            author_names.append(name.strip())
+    record_title = text(metadata.title(item, array=True), markup=True)
+    if not record_title or record_title.casefold() == 'n/a':
+        raise ResearchError('Article metadata has no usable title')
+    author_names, complete, _ = metadata.names(item.get('author'), key='crossref')
     year = None
     for key in ('published','issued','published-online','published-print'):
-        parts = object_field(item,key).get('date-parts') or []
-        if not isinstance(parts,list): raise ResearchError('Invalid Crossref date parts')
-        if parts and isinstance(parts[0],list) and parts[0]:
+        parts = metadata.field(object_field(item,key), 'date-parts', list, [])
+        if any(not isinstance(part, list) for part in parts):
+            raise ResearchError('Invalid Crossref date parts')
+        if parts and parts[0]:
             year = parts[0][0]
+            if year is not None and (isinstance(year, bool) or not isinstance(year, (str, int))):
+                raise ResearchError('Invalid Crossref publication year')
             break
-    doi = normalize_doi(item.get('DOI'))
-    return {'title':text(item.get('title'), markup=True), 'authors':author_names,
-        'authors_complete':bool(author_names) and len(author_names) == len(authors),
-        'year':year, 'doi':doi, 'journal':text(item.get('container-title'), markup=True),
-        'abstract':text(item.get('abstract'), markup=True), 'url':url(item.get('URL')) or ('https://doi.org/'+doi if doi else ''),
-        'volume':item.get('volume',''), 'issue':item.get('issue',''), 'pages':item.get('page',''),
-        'work_type':item.get('type',''), 'citation_count':item.get('is-referenced-by-count'),
-        'pdf_links':[link['URL'] for link in item.get('link') or [] if isinstance(link,dict)
-                     and link.get('content-type')=='application/pdf' and url(link.get('URL'))],
-        'licenses':item.get('license') or [], 'provider_record':item}
+    doi = normalize_doi(metadata.field(item, 'DOI', str, ''))
+    if doi and not re.fullmatch(r'10\.\d{4,9}/\S+', doi):
+        raise ResearchError('Invalid Crossref DOI')
+    journals = metadata.field(item, 'container-title', list, [])
+    if any(not isinstance(value, str) for value in journals):
+        raise ResearchError('Invalid Crossref container-title')
+    links = metadata.objects(item, 'link')
+    licenses = metadata.objects(item, 'license')
+    for license in licenses:
+        metadata.field(license, 'URL', str, '')
+    pdf_links = []
+    for link in links:
+        location = metadata.field(link, 'URL', str, '')
+        if metadata.field(link, 'content-type', str, '') == 'application/pdf' and url(location):
+            pdf_links.append(location)
+    return {'title':record_title, 'authors':author_names, 'authors_complete':complete,
+        'year':year, 'doi':doi, 'journal':text(journals, markup=True),
+        'abstract':text(metadata.field(item, 'abstract', str, ''), markup=True),
+        'url':url(metadata.field(item, 'URL', str, '')) or ('https://doi.org/'+doi if doi else ''),
+        'volume':metadata.field(item, 'volume', str, ''),
+        'issue':metadata.field(item, 'issue', str, ''), 'pages':metadata.field(item, 'page', str, ''),
+        'work_type':metadata.field(item, 'type', str, ''),
+        'citation_count':metadata.field(item, 'is-referenced-by-count', (int, float)),
+        'pdf_links':pdf_links, 'licenses':licenses, 'provider_record':item}
 
 
 def abstract_from_index(index):
@@ -196,9 +205,14 @@ def fetch(source, query=None, doi=None, count=5, year=None, sort='relevance', an
         if data.get('status') != 'ok' or not isinstance(data.get('message'),dict):
             raise ResearchError('Unexpected Crossref response envelope')
         message = data['message']
-        raw = [message] if doi else metadata_records(message,'items')
+        raw = [message] if doi else metadata.items(message,'items')
         total = 1 if doi else message.get('total-results',len(raw))
-        records = [crossref_record(item) for item in raw[:count]]
+        def parse_crossref(item):
+            record = crossref_record(item)
+            if doi:
+                require_doi(doi, record['doi'])
+            return record
+        records = metadata.parse_items(raw[:count], parse_crossref, source + '_search')
     else:
         raw = [data] if doi else metadata_records(data,'results')
         total = 1 if doi else object_field(data,'meta').get('count',len(raw))

@@ -81,6 +81,14 @@ The `test_release_225_unpaywall.py` and `test_release_225_cache.py` suites cover
 
 The PDF validation revision remains `article-evidence-v5`: this release extends metadata import and artifact discovery without relaxing identity rules. Compatible 2.2.4 sidecars can be reused after current validation; older evidence revisions remain cache misses. No file rename or persistent cache index is required. Preserve original 2.2.4 review inputs and independently replay user workflows alongside the full suite. Exact counts and native-platform limits are recorded in the release report.
 
+## 2.2.6 metadata and Windows file-operation coverage
+
+`test_release_226_discovery.py` covers generic Crossref query/DOI mixed records, original item indexes, usable partial exports, malformed envelopes/fields, valid empty results and no-match 404s. Existing scientific-title cleanup, complete and incomplete authors, historical years, five export formats, OpenAlex behavior and batch retry remain regression controls.
+
+`test_release_226_atomic.py` covers bounded Windows atomic replacement and cleanup, transient native handle contention, persistent conflicts, read-only targets and unrelated errors. The runtime never changes permissions or read-only attributes. The target of a failed atomic replacement stays unchanged; exhausted cleanup preserves the primary exception and identifies retained temporary files. PDF/sidecar writes retain their existing two-operation boundary, so a failure between them must remain a cache miss. Native Windows results are distinct from portable injection tests; an old error code alone cannot identify the historical process holding a file.
+
+Reproduce the original mixed Crossref payload and interrupted batch workflow, verify partial/final exports and source call counts, and retain the original Windows failure evidence. Record source/extracted/installed suite results separately from live public API responses. PDF schema and `article-evidence-v5` identity policy are unchanged.
+
 ## Live checks (opt-in)
 
 `test_s2_resilience.py` exercises credential-free requests, total attempt/wait bounds, numeric/date retry deadlines, pacing, explicit fallback provenance, incompatible-filter rejection, DOI download-policy forwarding, batch option persistence and source cooldowns. These deterministic tests do not establish a provider's current availability. S2-specific live examples and receiving-computer requirements are in [s2-api.md](s2-api.md).
