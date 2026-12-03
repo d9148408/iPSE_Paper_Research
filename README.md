@@ -2,6 +2,8 @@
 
 跨來源學術文獻搜尋、書目整理與合法可取得的 PDF 下載工具，提供 Python CLI 與 Agent 通用技能說明。適用化工、工程、醫學、資訊等跨領域文獻探索，也可用 DOI 清單建立可追溯的書目與全文資料集。
 
+本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
+
 **目前技能版本：2.2.6。** Python 3.11 以上；建議獨立虛擬環境。支援 Windows、macOS、Linux 的執行介面；本版完整驗收在 Windows / Python 3.12.5 完成，其他平台仍須在接收端驗證。
 
 - [下載 2.2.6 分享包](dist/ipse-paper-research-2.2.6-share.zip) · [完整安裝指令](dist/2.2.6/INSTALL_AGENT_zh-TW.md) · [SHA-256 校驗檔](dist/2.2.6/ipse-paper-research-2.2.6.sha256)
