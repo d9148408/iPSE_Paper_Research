@@ -1,0 +1,7 @@
+interface:
+  display_name: "iPSE Paper Research"
+  short_description: "Search and download academic papers"
+  default_prompt: "Use $ipse-paper-research to search academic papers by keyword or DOI."
+
+policy:
+  allow_implicit_invocation: true

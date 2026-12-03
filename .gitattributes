@@ -1,0 +1,5 @@
+* text=auto
+# Preserve the exact release source bytes, including existing line endings.
+/skill/** -text
+/dist/** -text
+*.zip binary

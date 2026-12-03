@@ -1,0 +1,36 @@
+# Track only the deliberate project areas. Raw audits may contain private data.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/AGENTS.md
+!/skill/
+!/docs/
+!/reports/
+!/tools/
+!/dist/
+
+# Keep historical releases locally; version only the current release baseline.
+/dist/*
+!/dist/README.md
+!/dist/2.2.3/
+!/dist/ipse-paper-research-2.2.3-share.zip
+
+# Credentials, environments, caches and generated research outputs.
+**/.env
+**/.env.*
+**/*.env
+!/skill/references/env-template.env
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/venv/
+**/.pytest_cache/
+**/*.log
+**/*.pdf
+**/.DS_Store
+**/Thumbs.db

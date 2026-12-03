@@ -1,0 +1,7 @@
+# Tested direct dependencies; Python 3.11+
+requests==2.33.1
+beautifulsoup4==4.15.0
+arxiv==4.0.0
+scholarly==1.7.11
+PyGithub==2.9.1
+pypdf==6.21.4

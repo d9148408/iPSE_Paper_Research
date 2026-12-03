@@ -1,0 +1,477 @@
+"""
+ACL Anthology 搜尋與下載工具
+
+執行模式（兩種，完全獨立）：
+  1. HTML 解析模式  （預設；兩階段快速搜尋，直接解析 ACL Anthology 頁面）
+  2. Scrapling 模式 （加 --scrapling；使用 StealthyFetcher 爬取，
+                      對網路環境有限制時可提高成功率）
+
+- NLP / 計算語言學領域最完整論文庫
+- 收錄 ACL、EMNLP、NAACL、COLING、EACL 等所有 ACL 組織旗下會議
+- PDF 可用性與授權須逐篇核對
+- 無需 API Key
+
+搜尋策略（快速兩階段）：
+  階段 1：從 ACL Anthology event 頁面一次取得所有標題，做關鍵字快速過濾
+  階段 2：僅針對命中的論文請求詳情頁（取摘要、DOI、作者等）
+
+使用方式：
+    python acl_search.py -q "transformer attention" -n 10
+    python acl_search.py -q "machine translation" --venue acl --year 2024
+    python acl_search.py -q "named entity recognition" --venue emnlp --year 2023 --download
+    python acl_search.py -q "NER" --scrapling --venue emnlp --year 2023
+    python acl_search.py --list-venues
+"""
+
+from research_cli import add_common_arguments, configure_common, capture_records
+from research_common import selector_text
+from research_common import (validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+import re
+import sys
+import json
+import time
+import argparse
+import requests
+from pathlib import Path
+from datetime import datetime
+
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
+
+
+def _require_beautifulsoup() -> None:
+    if BeautifulSoup is None:
+        raise SystemExit("beautifulsoup4 is required. Install with: pip install beautifulsoup4")
+
+# ── 設定 ──────────────────────────────────────────────────────────────────────
+OUTPUT_DIR = Path("acl_papers")
+ACL_BASE   = "https://aclanthology.org"
+HEADERS    = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+
+# 主要 ACL 會議 event 名稱對照
+# event 頁面 URL：https://aclanthology.org/events/{event_name}-{year}/
+ACL_VENUES = {
+    "acl":      {"name": "ACL",    "events": ["acl"]},
+    "emnlp":    {"name": "EMNLP",  "events": ["emnlp"]},
+    "naacl":    {"name": "NAACL",  "events": ["naacl"]},
+    "eacl":     {"name": "EACL",   "events": ["eacl"]},
+    "coling":   {"name": "COLING", "events": ["coling"]},
+    "findings": {"name": "Findings","events": ["findings-acl", "findings-emnlp", "findings-naacl"]},
+    "conll":    {"name": "CoNLL",  "events": ["conll"]},
+    "semeval":  {"name": "SemEval","events": ["semeval"]},
+    "tacl":     {"name": "TACL",   "events": ["tacl"]},
+    "cl":       {"name": "CL",     "events": ["cl"]},
+}
+
+# 近年預設掃描會議（無 venue 指定時）
+DEFAULT_SCAN = ["acl", "emnlp", "naacl"]
+
+
+def _get(url: str) -> requests.Response:
+    r = safe_get(url, headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    content_type = r.headers.get('Content-Type', '').casefold()
+    if content_type and 'html' not in content_type:
+        raise ResearchError('ACL returned a non-HTML response')
+    if not re.search(r'<[A-Za-z][^>]*>', r.text):
+        raise ResearchError('ACL response has no HTML structure')
+    return r
+
+
+def get_titles_from_event(event_name: str, year: int) -> list[tuple[str, str]]:
+    """
+    從 event 頁面一次取得所有 (paper_id, title) 對。
+    速度快：只需一個 HTTP 請求就能取得整個會議的論文標題列表。
+    """
+    url = f"{ACL_BASE}/events/{event_name}-{year}/"
+    try:
+        r    = _get(url)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        links = soup.select('span.d-block strong a')
+        if not links:
+            message = soup.get_text(' ', strip=True).casefold()
+            if not re.search(r'no (?:papers|results|proceedings)(?: found| available| for)', message):
+                raise ResearchError('Unrecognized ACL event page: missing paper list')
+        entries = []
+        for a in links:
+            href  = a.get('href', '').strip('/')
+            pid   = href.split('/')[-1]
+            title = a.get_text(' ', strip=True)
+            # 排除 proceedings 封面（paper_id 含數字）
+            if re.fullmatch(r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)', pid):
+                entries.append((pid, title))
+        return entries
+    except requests.HTTPError as e:
+        if e.response.status_code == 404:
+            return []
+        raise
+
+
+def parse_paper_detail(paper_id: str) -> dict | None:
+    """取得單篇論文詳情（摘要、作者、DOI）。每篇需一次 HTTP 請求。"""
+    url = f"{ACL_BASE}/{paper_id}/"
+    try:
+        r    = _get(url)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        if not soup.select_one('meta[name="citation_title"], h2#title, #title'):
+            raise ResearchError('Unrecognized ACL article detail page')
+
+        # 作者
+        author_links = [a.get_text(' ', strip=True)
+                        for a in soup.find_all('a', href=lambda x: x and '/people/' in str(x))]
+        authors = [name for name in author_links if name]
+
+        # 摘要
+        abstract_div = soup.find('div', class_='acl-abstract')
+        abstract = abstract_div.get_text(' ', strip=True) if abstract_div else ''
+        abstract = re.sub(r'^Abstract\b\s*:?\s*', '', abstract).strip()
+
+        # DOI
+        doi_meta = soup.find('meta', attrs={'name': 'citation_doi'})
+        doi = doi_meta['content'] if doi_meta else ''
+
+        # 會議名稱（meta tag）
+        venue_meta = (soup.find('meta', attrs={'name': 'citation_journal_title'}) or
+                      soup.find('meta', attrs={'name': 'citation_conference_title'}))
+        venue = venue_meta['content'] if venue_meta else ''
+
+        return {"authors": authors, "abstract": abstract, "doi": doi, "venue_full": venue}
+    except RECOVERABLE_ERRORS as e:
+        raise ResearchError('ACL article detail failed: ' + safe_error(e)) from None
+
+
+@validate_count
+def search_papers(query: str, count: int = 10,
+                  venue: str = None, year: int = None) -> dict:
+    """
+    兩階段搜尋：
+    1. 快速取得 event 頁面所有標題 → 關鍵字過濾（O(1) 請求 per venue）
+    2. 僅對命中論文取詳情頁（抓摘要/作者等）
+    """
+    query_lower = query.lower()
+    query_terms = query_lower.split()
+
+    def title_match(title: str) -> bool:
+        tl = title.lower()
+        return any(t in tl for t in query_terms)
+
+    def relevance(title: str, abstract: str) -> int:
+        text = f"{title} {abstract}".lower()
+        return sum(1 for t in query_terms if t in text)
+
+    # 決定掃描範圍
+    current_year = datetime.now().year
+    venues_to_scan = []
+    if venue and year:
+        key = venue.lower()
+        events = ACL_VENUES.get(key, {}).get("events", [key])
+        venues_to_scan = [(e, year) for e in events]
+    elif venue:
+        key = venue.lower()
+        events = ACL_VENUES.get(key, {}).get("events", [key])
+        venues_to_scan = [(e, yr) for e in events for yr in [current_year, current_year - 1]]
+    elif year:
+        venues_to_scan = [(e, year) for k in DEFAULT_SCAN
+                         for e in ACL_VENUES[k]["events"]]
+    else:
+        venues_to_scan = [(e, yr) for k in DEFAULT_SCAN
+                         for e in ACL_VENUES[k]["events"]
+                         for yr in [current_year, current_year - 1]]
+
+    # 階段 1：批量取標題 + 快速過濾
+    total_scanned = 0
+    candidates    = []   # [(paper_id, title, event_name, year)]
+
+    for event_name, yr in venues_to_scan:
+        print(f"  📖 掃描 {event_name.upper()} {yr}...", end=' ', flush=True)
+        entries = get_titles_from_event(event_name, yr)
+        total_scanned += len(entries)
+        matched = [(pid, title, event_name, yr)
+                   for pid, title in entries if title_match(title)]
+        print(f"{len(entries)} 篇，命中 {len(matched)} 筆")
+        candidates.extend(matched)
+        # 標題命中已足夠，避免過多詳情請求
+        if len(candidates) >= count * 5:
+            break
+
+    if not candidates:
+        return {"total": 0, "scanned": total_scanned, "results": []}
+
+    # 階段 2：只對命中論文取詳情（最多取 count*2 篇）
+    print(f"\n  🔎 取詳情（共 {min(len(candidates), count * 2)} 篇）...")
+    detailed = []
+    for pid, title, event_name, yr in candidates[:count * 2]:
+        detail = parse_paper_detail(pid) or {}
+        year_str = str(yr)
+        venue_full = detail.get("venue_full") or event_name.split('-')[0].upper()
+        paper = {
+            "paper_id": pid,
+            "title":    title,
+            "authors":  detail.get("authors", ""),
+            "year":     year_str,
+            "venue":    venue_full,
+            "doi":      detail.get("doi", ""),
+            "abstract": detail.get("abstract", ""),
+            "pdf_url":  f"{ACL_BASE}/{pid}.pdf",
+            "acl_url":  f"{ACL_BASE}/{pid}/",
+        }
+        score = relevance(title, paper["abstract"])
+        detailed.append((score, paper))
+        time.sleep(0.1)  # 禮貌性延遲
+
+    # 按相關度排序
+    detailed.sort(key=lambda x: x[0], reverse=True)
+    results = [p for _, p in detailed[:count]]
+
+    return {"total": len(candidates), "scanned": total_scanned, "results": results}
+
+
+def print_results(data: dict):
+    capture_records(data, 'acl_search')
+    results = data.get("results", [])
+    if not results:
+        print("⚠️  查無結果。")
+        return
+    print(f"\n{'='*70}")
+    for i, r in enumerate(results, 1):
+        print(f"\n[{i}] {r['title']}")
+        authors = r['authors']
+        author_text = ", ".join(authors) if isinstance(authors, list) else authors
+        print(f"    作者    : {author_text[:80]}{'...' if len(author_text) > 80 else ''}")
+        print(f"    會議    : {r['venue']}  ({r['year']})")
+        print(f"    DOI     : {r['doi'] or '—'}")
+        print(f"    ACL ID  : {r['paper_id']}")
+        if r["abstract"]:
+            snippet = r["abstract"][:200] + ("..." if len(r["abstract"]) > 200 else "")
+            print(f"    摘要    : {snippet}")
+        print(f"    🔓 PDF  : {r['pdf_url']}")
+        print(f"    頁面    : {r['acl_url']}")
+    print(f"\n{'='*70}")
+    total   = data.get("total", len(results))
+    scanned = data.get("scanned", 0)
+    print(f"共找到 {total} 筆標題命中（掃描 {scanned} 篇），顯示前 {len(results)} 筆")
+
+
+@checked_download
+def download_pdf(pdf_url: str, title: str, output_dir: Path) -> bool:
+    """下載 ACL Anthology PDF（授權以逐篇頁面為準）。"""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = "".join(c if c.isalnum() or c in " -_()" else "_" for c in title)[:80]
+    filepath = pdf_path(output_dir, title, pdf_url)
+
+    if cached_pdf(filepath):
+        print(f"  ✅ 已存在：{filepath.name}")
+        return True
+
+    print(f"  ⬇️  下載：{title[:60]}...")
+    try:
+        r = safe_get(pdf_url, headers=HEADERS, timeout=60, allow_redirects=True)
+        if r.status_code == 200 and (
+            "pdf" in r.headers.get("Content-Type", "").lower()
+            or r.content[:4] == b"%PDF"
+        ):
+            save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity=pdf_url)
+            print(f"  ✅ 儲存成功（{len(r.content)/1024:.1f} KB）：{filepath.name}")
+            return True
+        else:
+            print(f"  ❌ HTTP {r.status_code}")
+    except RECOVERABLE_ERRORS as e:
+        print(f"  ❌ 錯誤：{safe_error(e)}")
+    return False
+
+
+def save_json(results: list, label: str):
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    safe = "".join(c if c.isalnum() else "_" for c in label)[:40]
+    fp   = OUTPUT_DIR / f"acl_{safe}.json"
+    with open(fp, "w", encoding="utf-8") as f:
+        json.dump(results, f, ensure_ascii=False, indent=2)
+    print(f"\n📄 結果已儲存：{fp}")
+
+
+@validate_count
+def search_scrapling(query: str, count: int = 10,
+                      venue: str = None, year: int = None) -> dict:
+    """
+    使用 Scrapling StealthyFetcher 直接爬取 ACL Anthology 搜尋頁面。
+    適用於網路環境受限或 requests 被封鎖的情況。
+    ACL Anthology 本身無 bot 防護，此模式主要提供 TLS 指紋偽造的備援。
+    需事先安裝：pip install 'scrapling[fetchers]' && scrapling install
+    """
+    try:
+        from scrapling.fetchers import StealthyFetcher
+    except ImportError:
+        print("❌ Scrapling 未安裝，請執行：")
+        print("   pip install 'scrapling[fetchers]' && scrapling install")
+        raise ResearchError("acl_search.py/search_scrapling failed") from None
+
+    import urllib.parse
+    params = urllib.parse.urlencode({"q": query})
+    if venue:
+        params += f"&filter=venue:{venue.upper()}"
+    if year:
+        params += f"&filter=year:{year}"
+    url = f"{ACL_BASE}/search/?{params}"
+
+    print(f"  🌐 [Scrapling] StealthyFetcher → {url}")
+    try:
+        page = StealthyFetcher.fetch(
+            url, headless=True, network_idle=True, timeout=30000
+        )
+    except RECOVERABLE_ERRORS as e:
+        print(f"  ❌ Scrapling 爬取失敗：{safe_error(e)}")
+        raise ResearchError("acl_search.py/search_scrapling failed" + ": " + safe_error(e)) from None
+    validate_search_page(page)
+
+    items = (
+        page.css('.search-result-title') or
+        page.css('p.d-sm-flex') or
+        page.css('span.d-block strong')
+    )
+
+    if not items:
+        print("  ⚠️  Scrapling：找不到搜尋結果")
+        print(f"       頁面標題：{page.css('title::text').get() or '(無)'}")
+        # fallback: 若 Scrapling 搜尋失敗，改用一般 requests 兩階段搜尋
+        print("  ℹ️  改用標準兩階段搜尋...")
+        return search_papers(query, count=count, venue=venue, year=year)
+
+    results = []
+    for item in list(items)[:count]:
+        title_el = item.css('a') or item.css('strong a')
+        title    = selector_text(title_el, "N/A")
+
+        paper_id = ""
+        if title_el:
+            href = title_el[0].attrib.get("href", "") if hasattr(title_el[0], "attrib") else ""
+            candidate = urllib.parse.urlsplit(href).path.rstrip('/').rsplit('/', 1)[-1]
+            if re.fullmatch(r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)', candidate):
+                paper_id = candidate
+
+        results.append({
+            "paper_id": paper_id,
+            "title":    title,
+            "authors":  "",
+            "year":     str(year) if year else "N/A",
+            "venue":    venue.upper() if venue else "N/A",
+            "doi":      "",
+            "abstract": "",
+            "pdf_url":  f"{ACL_BASE}/{paper_id}.pdf" if paper_id else "",
+            "acl_url":  f"{ACL_BASE}/{paper_id}/" if paper_id else "",
+        })
+
+    print(f"  ✅ [Scrapling] 找到 {len(results)} 筆")
+    return {"total": len(results), "results": results}
+
+
+def list_venues():
+    print("\n📋 ACL Anthology 支援會議列表：\n")
+    full_names = {
+        "acl":     "Annual Meeting of the Association for Computational Linguistics",
+        "emnlp":   "Conference on Empirical Methods in Natural Language Processing",
+        "naacl":   "Annual Conference of the North American Chapter of the ACL",
+        "eacl":    "European Chapter of the ACL",
+        "coling":  "International Conference on Computational Linguistics",
+        "findings":"Findings of ACL/EMNLP/NAACL",
+        "conll":   "Conference on Natural Language Learning",
+        "semeval": "International Workshop on Semantic Evaluation",
+        "tacl":    "Transactions of the Association for Computational Linguistics",
+        "cl":      "Computational Linguistics (Journal)",
+    }
+    print(f"{'縮寫':<12} 全名")
+    print("-" * 70)
+    for k in ACL_VENUES:
+        print(f"{k:<12} {full_names.get(k, '')}")
+    print("\n使用範例：")
+    print("  python acl_search.py -q 'machine translation' --venue acl --year 2024")
+    print("  python acl_search.py -q 'BERT fine-tuning' --venue emnlp --year 2023")
+    print("  python acl_search.py -q 'summarization' --year 2024   # 跨主要會議搜尋")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="ACL Anthology 論文搜尋與下載工具",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="""
+執行模式：
+  預設（兩階段 HTML）  : python acl_search.py -q "transformer attention"
+  Scrapling（備援）    : python acl_search.py -q "NER" --scrapling
+
+使用範例：
+  基本搜尋              : python acl_search.py -q "transformer attention"
+  指定會議+年份         : python acl_search.py -q "machine translation" --venue acl --year 2024
+  搜尋+下載 PDF（免費） : python acl_search.py -q "NER" --venue emnlp --year 2023 --download
+  搜尋+儲存 JSON        : python acl_search.py -q "summarization" --save
+  Scrapling 模式        : python acl_search.py -q "NER" --scrapling --venue emnlp --year 2023
+  查看所有支援會議      : python acl_search.py --list-venues
+        """
+    )
+    parser.add_argument("--query",       "-q", default=None,
+                        help="搜尋關鍵字（支援多詞，以空格分隔）")
+    parser.add_argument("--venue",             default=None,
+                        help="會議縮寫（acl/emnlp/naacl/eacl/coling/...）")
+    parser.add_argument("--year",        "-y", type=int, default=None,
+                        help="出版年份（如 2024）")
+    parser.add_argument("--count",       "-n", type=positive_int, default=10,
+                        help="回傳筆數（預設 10）")
+    parser.add_argument("--download",    "-d", action="store_true",
+                        help="下載 PDF（ACL Anthology 逐篇驗證）")
+    parser.add_argument("--save",              action="store_true",
+                        help="儲存結果為 JSON 至 acl_papers/")
+    parser.add_argument("--list-venues",       action="store_true",
+                        help="列出所有支援的會議縮寫")
+    parser.add_argument("--scrapling",         action="store_true",
+                        help="使用 Scrapling 模式（StealthyFetcher 爬取 ACL Anthology，作為備援）")
+    parser.epilog = (parser.epilog or "") + "\n\n" + 'Count must be positive. Search and single-article modes are exclusive. Single-article metadata uses API; --scrapling requires --download. '
+    add_common_arguments(parser)
+    args = parser.parse_args()
+    configure_common(args, globals())
+    validate_cli(parser, args, "acl_search")
+
+    if args.list_venues:
+        list_venues()
+        return
+
+    if not args.query:
+        parser.error("請指定 --query 搜尋關鍵字（或使用 --list-venues 查看支援會議）")
+
+    if not args.scrapling:
+        _require_beautifulsoup()
+
+    print(f"\n🔍 搜尋 ACL Anthology：「{args.query}」", end='')
+    if args.venue:
+        print(f"（venue：{args.venue.upper()}）", end='')
+    if args.year:
+        print(f"（year：{args.year}）", end='')
+    print(f"（{args.count} 筆）\n")
+
+    if args.scrapling:
+        data = search_scrapling(args.query, count=args.count,
+                                venue=args.venue, year=args.year)
+    else:
+        data = search_papers(args.query, count=args.count,
+                             venue=args.venue, year=args.year)
+
+    print_results(data)
+
+    if args.save:
+        label = f"{args.query}_{args.venue or 'all'}_{args.year or 'allyear'}"
+        save_json(data["results"], label)
+
+    if args.download:
+        if not data["results"]:
+            return
+        print(f"\n📥 開始下載 PDF（ACL Anthology 逐篇驗證，儲存至 {OUTPUT_DIR}/）\n")
+        success = 0
+        for r in data["results"]:
+            if download_pdf(r["pdf_url"], r["title"], OUTPUT_DIR):
+                success += 1
+            time.sleep(0.3)
+        print(f"\n✅ 下載完成：{success}/{len(data['results'])} 篇")
+
+
+if __name__ == "__main__":
+    run_cli(main)
