@@ -29,6 +29,7 @@ API Keys（在專用 .env 設定）：
     - 實際限額依 API 方案與服務端回應為準
 """
 
+from provider_metadata import items as metadata_items, parse_items, crossref_record
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
@@ -91,59 +92,15 @@ def search_crossref(query: str, count: int = 10,
     r = safe_get(CROSSREF_URL, headers=HEADERS, params=params, timeout=30)
     r.raise_for_status()
     data  = metadata_object(r.json())
-    items = metadata_records(data, "message", "items")
+    items = metadata_items(data, "message", "items")
     total = data.get("message", {}).get("total-results", 0)
 
-    results = []
-    for item in items:
-        authors_raw = item.get("author", [])
-        authors = []
-        for author in authors_raw[:5]:
-            if not isinstance(author, dict):
-                continue
-            author_name = author.get("name") or " ".join(
-                value.strip() for value in (author.get("given"), author.get("family"))
-                if isinstance(value, str) and value.strip())
-            if isinstance(author_name, str) and author_name.strip():
-                authors.append(author_name.strip())
-
-        pub = item.get("published") or item.get("published-print") or {}
-        date_parts = pub.get("date-parts", [[]])[0]
-        pub_year = str(date_parts[0]) if date_parts else "N/A"
-
-        title   = item.get("title", ["N/A"])[0] if item.get("title") else "N/A"
-        journal = item.get("container-title", ["N/A"])[0] \
-                  if item.get("container-title") else "N/A"
-
-        licenses = item.get("license", [])
-        is_oa    = any("creativecommons" in (lic.get("URL", "")).lower()
-                       for lic in licenses)
-
-        links    = item.get("link", [])
-        pdf_link = next(
-            (l.get("URL", "") for l in links
-             if l.get("content-type", "") == "application/pdf"),
-            ""
-        )
-
-        doi = item.get("DOI", "")
-        results.append({
-            "title":        title,
-            "authors":      authors,
-            "authors_complete": bool(authors) and len(authors) == len(authors_raw),
-            "authors_truncated": len(authors_raw) > 5,
-            "journal":      journal,
-            "year":         pub_year,
-            "doi":          doi,
-            "cited_by":     item.get("is-referenced-by-count", 0),
-            "is_oa":        is_oa,
-            "type":         item.get("type", "N/A"),
-            "abstract":     re.sub(r"<[^>]+>", "", item.get("abstract", "")).strip(),
-            "pdf_link":     pdf_link,
-            "springer_url": f"https://link.springer.com/article/{doi}" if doi else "",
-        })
-
+    results = parse_items(items, _parse_crossref_item, "springer_search")
     return {"total": total, "results": results}
+
+
+def _parse_crossref_item(item):
+    return crossref_record(item, "springer", "https://link.springer.com/article/{doi}")
 
 
 # ── Mode 2a: Springer Open Access API ────────────────────────────────────────
@@ -506,47 +463,9 @@ def get_by_doi(doi: str) -> dict | None:
     item = metadata_object(r.json(), "message")
     require_doi(doi, item.get("DOI"))
 
-    authors_raw = item.get("author", [])
-    authors = []
-    for author in authors_raw[:5]:
-        if not isinstance(author, dict):
-            continue
-        author_name = author.get("name") or " ".join(
-            value.strip() for value in (author.get("given"), author.get("family"))
-            if isinstance(value, str) and value.strip())
-        if isinstance(author_name, str) and author_name.strip():
-            authors.append(author_name.strip())
-
-    pub = item.get("published") or item.get("published-print") or {}
-    date_parts = pub.get("date-parts", [[]])[0]
-    pub_year = str(date_parts[0]) if date_parts else "N/A"
-
-    title   = item.get("title", ["N/A"])[0]
-    journal = item.get("container-title", ["N/A"])[0] if item.get("container-title") else "N/A"
-
-    licenses = item.get("license", [])
-    is_oa    = any("creativecommons" in (l.get("URL", "")).lower() for l in licenses)
-    links    = item.get("link", [])
-    pdf_link = next((l.get("URL", "") for l in links
-                     if l.get("content-type", "") == "application/pdf"), "")
-
-    return {
-        "title":        title,
-        "authors":      authors,
-        "authors_complete": bool(authors) and len(authors) == len(authors_raw),
-        "authors_truncated": len(authors_raw) > 5,
-        "journal":      journal,
-        "year":         pub_year,
-        "doi":          item["DOI"],
-        "requested_id": doi,
-        "resolved_id": item["DOI"],
-        "cited_by":     item.get("is-referenced-by-count", 0),
-        "is_oa":        is_oa,
-        "type":         item.get("type", "N/A"),
-        "abstract":     re.sub(r"<[^>]+>", "", item.get("abstract", "")).strip(),
-        "pdf_link":     pdf_link,
-        "springer_url": f"https://link.springer.com/article/{doi}",
-    }
+    result = parse_items([item], _parse_crossref_item, "springer_search")[0]
+    result.update(requested_id=doi, resolved_id=item["DOI"])
+    return result
 
 
 # ── 共用：輸出 & 儲存 ─────────────────────────────────────────────────────────

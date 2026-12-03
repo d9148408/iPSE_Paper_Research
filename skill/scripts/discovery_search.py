@@ -75,8 +75,18 @@ def object_field(item,key):
 
 def crossref_record(item):
     authors = item.get('author') or []
-    if not isinstance(authors,list) or any(not isinstance(a,dict) for a in authors):
+    if not isinstance(authors,list):
         raise ResearchError('Invalid Crossref author list')
+    author_names = []
+    for author in authors:
+        if not isinstance(author, dict):
+            continue
+        name = author.get('name')
+        if not isinstance(name, str) or not name.strip():
+            name = ' '.join(value.strip() for value in (author.get('given'), author.get('family'))
+                            if isinstance(value, str) and value.strip())
+        if name.strip() and name.strip() not in {'N/A', 'None'}:
+            author_names.append(name.strip())
     year = None
     for key in ('published','issued','published-online','published-print'):
         parts = object_field(item,key).get('date-parts') or []
@@ -85,7 +95,8 @@ def crossref_record(item):
             year = parts[0][0]
             break
     doi = normalize_doi(item.get('DOI'))
-    return {'title':text(item.get('title'), markup=True), 'authors':authors, 'authors_complete':bool(authors),
+    return {'title':text(item.get('title'), markup=True), 'authors':author_names,
+        'authors_complete':bool(author_names) and len(author_names) == len(authors),
         'year':year, 'doi':doi, 'journal':text(item.get('container-title'), markup=True),
         'abstract':text(item.get('abstract'), markup=True), 'url':url(item.get('URL')) or ('https://doi.org/'+doi if doi else ''),
         'volume':item.get('volume',''), 'issue':item.get('issue',''), 'pages':item.get('page',''),
@@ -112,16 +123,26 @@ def abstract_from_index(index):
 
 def openalex_record(item):
     authorships = item.get('authorships') or []
-    if not isinstance(authorships,list) or any(not isinstance(a,dict) for a in authorships):
+    if not isinstance(authorships,list):
         raise ResearchError('Invalid OpenAlex authorships')
-    authors = [{'name':a.get('raw_author_name') or object_field(a,'author').get('display_name',''),
-                'orcid':object_field(a,'author').get('orcid')} for a in authorships]
+    authors = []
+    for authorship in authorships:
+        if not isinstance(authorship, dict):
+            continue
+        author = authorship.get('author')
+        author = author if isinstance(author, dict) else {}
+        name = authorship.get('raw_author_name')
+        if not isinstance(name, str) or not name.strip():
+            name = author.get('display_name')
+        if isinstance(name, str) and name.strip() and name.strip() not in {'N/A', 'None'}:
+            authors.append(name.strip())
     ids = object_field(item,'ids')
     primary = object_field(item,'primary_location')
     oa = object_field(item,'best_oa_location')
     biblio = object_field(item,'biblio')
     return {'title':text(item.get('title') or item.get('display_name')), 'authors':authors,
-        'authors_complete':bool(authors) and not item.get('is_authors_truncated',False),
+        'authors_complete':bool(authors) and len(authors) == len(authorships)
+                           and not item.get('is_authors_truncated',False),
         'year':item.get('publication_year'), 'doi':normalize_doi(item.get('doi') or ids.get('doi')),
         'openalex_id':item.get('id',''),
         'pmid':str(ids.get('pmid') or '').rstrip('/').split('/')[-1],

@@ -354,7 +354,7 @@ class Core223(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(any(item['url'].endswith('.pdf') for item in ledger))
         revised = json.loads(sidecar_path.read_text(encoding='utf-8'))
-        self.assertEqual(revised['validation_version'], 'article-evidence-v4')
+        self.assertEqual(revised['validation_version'], C.PDF_VALIDATION_VERSION)
         self.assertEqual(revised['validation']['identity_status'], 'needs_review')
         self.assertEqual(revised['resolved_id'], '')
         self.assertFalse(manifest['downloads'][0]['artifacts'][0]['cache_hit'])

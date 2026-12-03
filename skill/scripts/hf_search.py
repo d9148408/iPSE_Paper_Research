@@ -15,6 +15,7 @@ HF Papers 提供 ArXiv 論文資訊；PDF 以來源是否公開可取得為準�
     python hf_search.py --query "LoRA" --scrapling       # Scrapling 模式
 """
 
+from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
@@ -45,36 +46,9 @@ def search_hf_papers(query: str, count: int = 10) -> dict:
     params = {"q": query, "limit": min(count, 50)}
     r = safe_get(HF_SEARCH_URL, headers=HEADERS, params=params, timeout=30)
     r.raise_for_status()
-    entries = metadata_records(r.json())
+    entries = metadata_items(r.json())
 
-    results = []
-    for e in entries[:count]:
-        paper = metadata_object(e["paper"] if "paper" in e else e)  # 有時直接是 paper 物件
-        arxiv_id = paper.get("id", "")
-        authors  = paper.get("authors", [])
-        author_names = [a["name"].strip() for a in authors[:5]
-                        if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
-
-        results.append({
-            "title":       paper.get("title", "N/A").replace("\n", " ").strip(),
-            "authors":     author_names,
-            "authors_complete": bool(author_names) and len(author_names) == len(authors),
-            "authors_truncated": len(authors) > 5,
-            "arxiv_id":    arxiv_id,
-            "published":   paper.get("publishedAt", "")[:10],
-            "upvotes":     paper.get("upvotes", 0),
-            "summary":     paper.get("summary", "").replace("\n", " ").strip(),
-            "abstract":    paper.get("summary", "").replace("\n", " ").strip(),
-            "provider_record": e,
-            "ai_summary":  paper.get("ai_summary", ""),
-            "keywords":    paper.get("ai_keywords", []),
-            "github":      paper.get("githubRepo", ""),
-            "github_stars": paper.get("githubStars", 0),
-            "thumbnail":   e.get("thumbnail", ""),
-            "arxiv_url":   f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
-            "hf_url":      f"https://huggingface.co/papers/{arxiv_id}" if arxiv_id else "",
-            "pdf_url":     ARXIV_PDF_URL.format(arxiv_id=arxiv_id) if arxiv_id else "",
-        })
+    results = parse_items(entries[:count], _parse_hf_item, "hf_search")
     return {"total": len(results), "results": results}
 
 
@@ -84,36 +58,45 @@ def get_daily_papers(count: int = 10) -> dict:
     params = {"limit": min(count, 50)}
     r = safe_get(HF_DAILY_URL, headers=HEADERS, params=params, timeout=30)
     r.raise_for_status()
-    entries = metadata_records(r.json())
+    entries = metadata_items(r.json())
 
-    results = []
-    for e in entries[:count]:
-        paper = metadata_object(e, "paper")
-        arxiv_id = paper.get("id", "")
-        authors  = paper.get("authors", [])
-        author_names = [a["name"].strip() for a in authors[:5]
-                        if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
-
-        results.append({
-            "title":       paper.get("title", "N/A").replace("\n", " ").strip(),
-            "authors":     author_names,
-            "authors_complete": bool(author_names) and len(author_names) == len(authors),
-            "authors_truncated": len(authors) > 5,
-            "arxiv_id":    arxiv_id,
-            "published":   paper.get("publishedAt", "")[:10],
-            "upvotes":     paper.get("upvotes", 0),
-            "summary":     paper.get("summary", "").replace("\n", " ").strip(),
-            "abstract":    paper.get("summary", "").replace("\n", " ").strip(),
-            "provider_record": e,
-            "ai_summary":  paper.get("ai_summary", ""),
-            "keywords":    paper.get("ai_keywords", []),
-            "github":      paper.get("githubRepo", ""),
-            "github_stars": paper.get("githubStars", 0),
-            "arxiv_url":   f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
-            "hf_url":      f"https://huggingface.co/papers/{arxiv_id}" if arxiv_id else "",
-            "pdf_url":     ARXIV_PDF_URL.format(arxiv_id=arxiv_id) if arxiv_id else "",
-        })
+    results = parse_items(entries[:count], _parse_daily_item, "hf_search")
     return {"total": len(results), "results": results, "type": "daily"}
+
+
+def _parse_hf_item(e):
+    paper = metadata_object(e["paper"] if "paper" in e else e)  # 有時直接是 paper 物件
+    arxiv_id = field(paper, "id", str, "")
+    author_names, complete, truncated = names(paper.get("authors"), limit=5)
+
+    keywords = field(paper, "ai_keywords", list, [])
+    if any(not isinstance(value, str) for value in keywords):
+        raise ResearchError("Invalid metadata keyword list")
+    return {
+        "title":       metadata_title(paper),
+        "authors":     author_names,
+        "authors_complete": complete,
+        "authors_truncated": truncated,
+        "arxiv_id":    arxiv_id,
+        "published":   field(paper, "publishedAt", str, "")[:10],
+        "upvotes":     paper.get("upvotes", 0),
+        "summary":     field(paper, "summary", str, "").replace("\n", " ").strip(),
+        "abstract":    field(paper, "summary", str, "").replace("\n", " ").strip(),
+        "provider_record": e,
+        "ai_summary":  field(paper, "ai_summary", str, ""),
+        "keywords":    keywords,
+        "github":      field(paper, "githubRepo", str, ""),
+        "github_stars": paper.get("githubStars", 0),
+        "thumbnail":   field(e, "thumbnail", str, ""),
+        "arxiv_url":   f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
+        "hf_url":      f"https://huggingface.co/papers/{arxiv_id}" if arxiv_id else "",
+        "pdf_url":     ARXIV_PDF_URL.format(arxiv_id=arxiv_id) if arxiv_id else "",
+    }
+
+
+def _parse_daily_item(e):
+    metadata_object(e, "paper")
+    return _parse_hf_item(e)
 
 
 def print_results(data: dict):

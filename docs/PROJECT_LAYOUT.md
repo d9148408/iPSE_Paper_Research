@@ -2,10 +2,10 @@
 
 | 位置 | 用途 | Git |
 |---|---|---|
-| `skill/` | 2.2.3 的完整原始碼、技能文件與測試；58 個正式檔案 | 納入 |
+| `skill/` | 2.2.4 的完整原始碼、技能文件與測試；63 個正式檔案 | 納入 |
 | `docs/` | repository 開發流程與資料分工 | 納入 |
 | `reports/` | 經整理、去除私密資訊的複審報告 | 納入 |
-| `dist/2.2.3/`、`dist/ipse-paper-research-2.2.3-share.zip` | 2.2.3 發行基線與通用安裝指南 | 納入 |
+| `dist/2.2.3/`、`dist/2.2.4/` 及兩版分享 ZIP | 原版基線與目前發行、通用安裝指南 | 納入 |
 | `dist/` 其他歷史內容 | 舊版發行證據；保留原檔案及路徑 | 忽略 |
 | `audits/` | 原始 HTTP/PDF fixture、log、測試 runtime、工作副本及完整稽核證據 | 忽略 |
 | `data/legacy/arxiv_papers/` | 原根目錄 `arxiv_papers/` 的六份歷史查詢紀錄 | 忽略 |

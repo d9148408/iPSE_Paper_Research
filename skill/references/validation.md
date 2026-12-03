@@ -46,7 +46,7 @@ Full Windows acceptance requires zero test skips. On macOS/Linux, allow only `te
 The three `test_release_223_*.py` suites cover the ten confirmed follow-up defects, with positive and negative controls:
 
 - PDF first-author evidence preserves `Family, Given` surname meaning. Positive DOI/ArXiv/title/author evidence excludes recognized References sections, so a cited work cannot identify another article as the target.
-- Cache reuse requires `article-evidence-v4` plus valid nested metadata. Evidence created under older rules and malformed sidecars cause a cache miss without deleting the existing PDF; fresh downloads use the revised validator.
+- The 2.2.3 release required `article-evidence-v4` plus valid nested metadata; the current revision is documented below. Evidence created under older rules and malformed sidecars cause a cache miss without deleting the existing PDF; fresh downloads use the revised validator.
 - Shared HTTP status failures close their streaming response before propagating the error. Successful bodies and bounded retry/redirect handling retain their existing behavior.
 - HF/S2/SerpAPI and affected HTML adapters preserve individual author boundaries. Crossref-backed publisher routes retain collective `name` authors; missing or truncated names do not become a complete list.
 - Single-DOI Springer/T&F/Wiley optional PDF transports receive metadata-supplied PDF candidates and apply the existing validation and origin rules.
@@ -56,6 +56,21 @@ The three `test_release_223_*.py` suites cover the ten confirmed follow-up defec
 The existing tests remain part of acceptance. Independently replay the original review inputs and normal controls after fixing them; do not alter expected results merely to match current behavior. Preserve PDF identity status separately from structural download success, and verify that old cache evidence cannot bypass revised identity checks.
 
 Independent forward testing additionally covers a known journal name followed by `| DOI:` before the article body. Its conflicting DOI is rejected when the journal matches metadata; matching identifiers remain valid. The same string in prose, after the Introduction heading or in References does not become publication-header evidence.
+
+## 2.2.4 repair coverage
+
+The three `test_release_224_*.py` suites cover all eight findings from the 2.2.3 review:
+
+- R223-01: cached PDFs are checked against current identity metadata, preserving historical bytes and returning current evidence. Changed DOI conflicts fail reuse; same-target enrichment and context-free resume remain supported.
+- R223-02: words belonging to the expected title cannot also provide first-author evidence. Real author lines, identifiers and comma-formatted surnames retain positive controls.
+- R223-03: a bare DOI line after a recognized body heading is not a publication header. Genuine header conflicts still fail; wrapped/inline body citations and References are controlled separately.
+- R223-04: PubMed emits Given Family names, including supplied initials, and keeps collective authors. Cross-provider merges and all five exports retain author boundaries.
+- R223-05: dropped nameless Crossref/OpenAlex author slots mark the list incomplete while preserving usable names and raw provider records.
+- R223-06: malformed API items across CORE, SerpAPI, HF, IEEE and publisher Crossref routes fail cleanly with indexed metadata_errors. Valid records in mixed payloads survive; empty lists remain valid. PubMed missing idlist is an error, and GitHub malformed items use the same boundary.
+- R223-07: actual child completion followed by parent interruption resumes with the next unused evidence filename. Orphan JSON/log bytes and source/origin deadlines survive repeated resumes; exports are rebuilt after completed work.
+- R223-08: saved batches validate top-level and nested request/job/result shapes before execution or planning. Invalid state returns exit 2 without traceback, disclosure of saved values or output mutation; valid older optional fields remain supported.
+
+PDF sidecar schema stays v3; validation revision is now `article-evidence-v5`. Older revisions cannot silently reuse old identity decisions. Existing PDFs are preserved. Regressions include original frozen review PDFs, true CLI subprocesses, five export formats, malformed-response controls and batch interruption replay. Exact source/extracted/installed counts are recorded in the release report.
 
 ## Live checks (opt-in)
 

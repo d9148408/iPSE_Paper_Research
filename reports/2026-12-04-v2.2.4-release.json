@@ -1,0 +1,305 @@
+{
+  "version": "2.2.4",
+  "date": "2026-12-04",
+  "base_commit": "8e2932648225b96710a0b406f518cff3fb3cf71f",
+  "findings": [
+    {
+      "id": "R223-01",
+      "title": "快取忽略當次 metadata",
+      "fix": "身分欄位改變即重新驗證既有 PDF；衝突不沿用舊成功，同文章資訊補全回傳當次證據。",
+      "regression_suite": "test_release_224_core",
+      "status": "closed"
+    },
+    {
+      "id": "R223-02",
+      "title": "題名中的姓氏誤算作者",
+      "fix": "將預期題名文字排除於獨立作者證據，保留真正 byline／識別碼正向控制。",
+      "regression_suite": "test_release_224_core",
+      "status": "closed"
+    },
+    {
+      "id": "R223-03",
+      "title": "正文換行 DOI 誤判頁首",
+      "fix": "正文標題之後的獨立 DOI 行不提升為出版頁首；真正頁首衝突仍拒收。",
+      "regression_suite": "test_release_224_core",
+      "status": "closed"
+    },
+    {
+      "id": "R223-04",
+      "title": "PubMed 姓名順序歧義",
+      "fix": "統一 Given Family，保留 Initials、團體作者及原始來源，跨來源合併與五匯出一致。",
+      "regression_suite": "test_release_224_providers",
+      "status": "closed"
+    },
+    {
+      "id": "R223-05",
+      "title": "缺名作者被標完整",
+      "fix": "Crossref/OpenAlex 保留有效作者；任一缺名 slot 使完整性為 false，原始 slot 留在來源證據。",
+      "regression_suite": "test_release_224_providers",
+      "status": "closed"
+    },
+    {
+      "id": "R223-06",
+      "title": "異常 API item 偽造文章",
+      "fix": "七個原問題 routes、HF daily 及相關 GitHub 逐項檢查；異常 exit 2、保留 indexed metadata_errors 與混合回應中的有效 records。PubMed 缺 idlist 不再假成功。",
+      "regression_suite": "test_release_224_providers",
+      "status": "closed"
+    },
+    {
+      "id": "R223-07",
+      "title": "子程序完成後父程序中斷，續跑碰撞",
+      "fix": "保留 orphan JSON/log，選下一個可用嘗試檔名；不直接採納 orphan 成功，來源／fallback／origin 期限跨次保存。",
+      "regression_suite": "test_release_224_batch",
+      "status": "closed"
+    },
+    {
+      "id": "R223-08",
+      "title": "批次檔形狀錯誤產生 traceback",
+      "fix": "在執行與 plan 前檢查 request/job/result 巢狀結構；exit 2、不洩露值、不修改輸出，合法舊選用欄位保持相容。",
+      "regression_suite": "test_release_224_batch",
+      "status": "closed"
+    }
+  ],
+  "validation": {
+    "source": {
+      "tests": 371,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "installed": {
+      "tests": 371,
+      "failures": [],
+      "errors": [],
+      "skipped": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "passed": true
+    },
+    "extracted": {
+      "platform": "win32",
+      "tests_run": 371,
+      "expected_tests": 371,
+      "failures": [],
+      "errors": [],
+      "expected_failures": [],
+      "unexpected_successes": [],
+      "skipped": [],
+      "rejection_reasons": [],
+      "accepted": true
+    },
+    "additional_tests": 39,
+    "original_tests_preserved": 332,
+    "core_new_tests": 16,
+    "provider_new_tests": 12,
+    "batch_new_tests": 11,
+    "core_original_replay": 8,
+    "provider_original_replay": 65,
+    "batch_independent_checks": 6,
+    "independent": {
+      "candidate_version": "2.2.4",
+      "evaluation_mode": "independent forward synthetic raw transport, frozen user contracts",
+      "frozen_contract_groups": 12,
+      "candidate_cli_commands": 32,
+      "candidate_conforming_primary_observations": 26,
+      "candidate_existing_cache_limitation_observations": 2,
+      "candidate_superseded_fixture_observations": 4,
+      "baseline_cli_commands": 3,
+      "supplementary_direct_cache_checks": 1,
+      "confirmed_new_regressions": 0,
+      "unique_nonblocking_existing_limitations": 2,
+      "unresolved_findings": 0,
+      "limitations": [
+        {
+          "id": "L1",
+          "summary": "Unpaywall z_authors omitted from normalized records and all five bibliography exports",
+          "baseline_confirmed": true,
+          "candidate_and_baseline_unpaywall_file_sha256": "c63a65da1c142be271cfcc3b27af7ddc3f4bd3fbde00f87e10fa747a3d375744"
+        },
+        {
+          "id": "L2",
+          "summary": "Changed title derives a different artifact path; CLI does not discover an otherwise reusable DOI-verified prior PDF",
+          "baseline_confirmed": true,
+          "old_path_with_current_metadata_cache_result": true,
+          "new_computed_path_cache_result": false,
+          "unsafe_cache_reuse_observed": false
+        }
+      ],
+      "export_sets_checked": 28,
+      "formats_per_set": 5,
+      "bibliography_files_checked": 140,
+      "export_compared_fields": [
+        "doi",
+        "title",
+        "year",
+        "authors"
+      ],
+      "export_consistency_all_match": true,
+      "export_consistency_does_not_claim_author_completeness_for_unpaywall": true,
+      "pdf_artifacts_checked": 8,
+      "pdf_standard_sidecar_hash_and_bytes_matches": 7,
+      "pdf_intentionally_corrupted_sidecars_for_preservation_test": 1,
+      "source_integrity": {
+        "formal_file_count_before": 63,
+        "formal_file_count_after": 63,
+        "unchanged": true,
+        "changed": []
+      },
+      "checks": {
+        "original_frozen_fixtures_unchanged": true,
+        "preserved_pdf_after_failed_replacement": true,
+        "corrupt_batch_artifact_recovered": true
+      },
+      "original_frozen_fixture_count": 21,
+      "documented_additive_fixture_count": 2,
+      "live_provider_calls": 0,
+      "real_private_config_read": false,
+      "source_tests_releases_modified": false,
+      "scope_limits": [
+        "Representative Crossref/OpenAlex/Unpaywall/empty-PMC workflows, not every provider branch",
+        "Synthetic one-page PDFs, not live article access or entitlements",
+        "Full regression suite owned by root",
+        "Install guide and package not yet evaluated by this independent pass"
+      ],
+      "report": "FINAL_REPORT.md",
+      "artifact_audit": "ARTIFACT_AUDIT.json",
+      "case_classification": "CASE_CLASSIFICATION.json"
+    },
+    "powershell_blocks": 13,
+    "acceptance_self_tests": 17,
+    "reproducible": true,
+    "skill_format_valid": true,
+    "pip_check": true,
+    "source_local": [
+      {
+        "name": "doctor",
+        "exit_code": 0
+      },
+      {
+        "name": "capabilities",
+        "exit_code": 0
+      },
+      {
+        "name": "plan",
+        "exit_code": 0
+      }
+    ],
+    "installed_local": [
+      {
+        "name": "doctor",
+        "exit_code": 0
+      },
+      {
+        "name": "capabilities",
+        "exit_code": 0
+      },
+      {
+        "name": "plan",
+        "exit_code": 0
+      }
+    ]
+  },
+  "live": [
+    {
+      "case": "crossref-query",
+      "exit_code": 0,
+      "records": 2,
+      "downloads": 0
+    },
+    {
+      "case": "openalex-query",
+      "exit_code": 0,
+      "records": 2,
+      "downloads": 0
+    },
+    {
+      "case": "crossref-doi",
+      "exit_code": 0,
+      "records": 1,
+      "downloads": 0
+    },
+    {
+      "case": "openalex-doi",
+      "exit_code": 0,
+      "records": 1,
+      "downloads": 0
+    },
+    {
+      "case": "arxiv-query",
+      "exit_code": 0,
+      "records": 1,
+      "downloads": 0
+    },
+    {
+      "case": "arxiv-pdf",
+      "exit_code": 0,
+      "records": 1,
+      "downloads": 1
+    }
+  ],
+  "pdf": {
+    "pages": 15,
+    "bytes": 2215244,
+    "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+    "validation": {
+      "structure": "valid",
+      "identity_status": "identity_verified",
+      "document_kind": "article_candidate",
+      "doi_match": false,
+      "arxiv_match": true,
+      "title_match": true,
+      "first_author_match": true,
+      "observed_dois": [],
+      "observed_arxiv_ids": [
+        "1706.03762v7"
+      ],
+      "text_available": true,
+      "checked_pages": 2
+    },
+    "validation_version": "article-evidence-v5",
+    "provenance": {
+      "source": "arxiv.org",
+      "license": "",
+      "host_type": "unknown",
+      "publication_version": "preprint"
+    },
+    "hash_matches_sidecar": true
+  },
+  "delivery": {
+    "version": "2.2.4",
+    "formal_files": 63,
+    "new_tests": 39,
+    "original_tests_preserved": 332,
+    "old_declared_test_methods_preserved": 306,
+    "private_config_unchanged": true,
+    "historical_files_unchanged": 25,
+    "source_installed_extracted_archive_identical": true,
+    "known_private_values_scanned": 11,
+    "known_private_hits": 0,
+    "blank_template": true,
+    "share": "dist/ipse-paper-research-2.2.4-share.zip",
+    "share_sha256": "88796df8b9a32491f6c42b2eda7fc21f181e4f72102ddb5715eaf90d14c42b22",
+    "share_bytes": 289773,
+    "inner": "dist/2.2.4/ipse-paper-research-2.2.4.zip",
+    "inner_sha256": "7156783b79e2f2700c8a07b1174befc4e7adc7b2072d7c4b8b9d90c213952338",
+    "inner_bytes": 283261,
+    "guide": "dist/2.2.4/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "e6f6efb93838ad3703130ca1e2a454842e37b350b2725ca9bfdbe63215570ad9",
+    "checksum_sha256": "3921ef7b9c4ae0d4f033871523fe96cd15eb572276e5ab2b8a35867026b5f963",
+    "outer_members": 3
+  },
+  "installation": "~/.agents/skills/ipse-paper-research",
+  "configuration": "~/AppData/Local/ipse-paper-research/.env",
+  "limitations": [
+    "既有限制：Unpaywall 尚未將 z_authors 匯入書目，單獨使用該來源可能缺作者；已在 2.2.3 與 2.2.4 重現，未列入本輪八項缺陷。",
+    "既有限制：題名改變會產生新 PDF 檔名，可能重新下載；舊路徑的 PDF 可通過新 metadata 核對，但 CLI 尚無跨題名快取索引。2.2.3 與 2.2.4 均如此。",
+    "Windows / Python 3.12.5 本機驗證；未聲稱原生 macOS/Linux、其他電腦或其他 Agent 註冊已實測。",
+    "本輪公開來源以空白隔離設定實測；未重新驗證 S2/Wiley 金鑰、付費服務或訂閱權限。",
+    "PDF 身分是有限頁面與文字證據的啟發式判斷；測試通過不是所有文章完整性或科學內容的保證。"
+  ],
+  "evidence_root": "audits/20261204-v224-fixes",
+  "git_scope": "local commit; no remote push"
+}

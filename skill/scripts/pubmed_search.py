@@ -139,8 +139,17 @@ def search_pubmed(query: str, count: int = 10,
         raise ResearchError("PubMed esearch response has no result envelope")
     if data["esearchresult"].get("errorlist") or data["esearchresult"].get("ERROR"):
         raise ResearchError("PubMed esearch returned provider errors")
-    ids   = data.get("esearchresult", {}).get("idlist", [])
-    total = int(data.get("esearchresult", {}).get("count", 0))
+    result = data["esearchresult"]
+    ids = result.get("idlist")
+    if not isinstance(ids, list) or any(not isinstance(value, str) or not value.isdigit() for value in ids):
+        raise ResearchError("PubMed esearch response requires an idlist of numeric PMID strings")
+    count_value = result.get("count")
+    if (not isinstance(count_value, (str, int)) or isinstance(count_value, bool)
+            or not str(count_value).isdigit()):
+        raise ResearchError("PubMed esearch response requires a nonnegative count")
+    total = int(count_value)
+    if total < len(ids) or (total > 0 and not ids):
+        raise ResearchError("PubMed esearch count and returned idlist are inconsistent")
     print(f"  🔍 共找到 {total} 筆，取回 {len(ids)} 筆 PMID")
     time.sleep(RATE_DELAY)
     return ids
@@ -206,10 +215,11 @@ def _parse_pubmed_xml(xml_text: str) -> list[dict]:
                     fore = _el_text(auth.find("ForeName")) or _el_text(auth.find("Initials"))
                     coll = _el_text(auth.find("CollectiveName"))
                     if last:
-                        authors.append(f"{last} {fore}".strip())
+                        authors.append(f"{fore} {last}".strip())
                     elif coll:
                         authors.append(coll)
-            authors_complete = bool(authors) and author_list.get("CompleteYN") != "N"
+            authors_complete = (bool(authors) and len(authors) == len(author_list)
+                                and author_list.get("CompleteYN") != "N")
 
             abstract_sections = []
             for section in art.findall("Abstract/AbstractText"):

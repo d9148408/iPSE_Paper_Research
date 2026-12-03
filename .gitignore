@@ -14,7 +14,9 @@
 /dist/*
 !/dist/README.md
 !/dist/2.2.3/
+!/dist/2.2.4/
 !/dist/ipse-paper-research-2.2.3-share.zip
+!/dist/ipse-paper-research-2.2.4-share.zip
 
 # Credentials, environments, caches and generated research outputs.
 **/.env

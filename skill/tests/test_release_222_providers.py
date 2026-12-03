@@ -286,15 +286,15 @@ class ProviderRepairs222(unittest.TestCase):
 
     def test_pubmed_initials_only_author_retains_source_initials_in_all_exports(self):
         report,folder=self.pubmed('<Author><LastName>Smith</LastName><Initials>AJ</Initials></Author><Author><CollectiveName>Signal Study Group</CollectiveName></Author>')
-        self.assert_authors(report,folder,['Smith AJ','Signal Study Group'])
+        self.assert_authors(report,folder,['AJ Smith','Signal Study Group'])
 
     def test_pubmed_fore_name_takes_precedence_over_initials(self):
         report,folder=self.pubmed('<Author><LastName>Smith</LastName><ForeName>Alice Jane</ForeName><Initials>AJ</Initials></Author>')
-        self.assert_authors(report,folder,['Smith Alice Jane'])
+        self.assert_authors(report,folder,['Alice Jane Smith'])
 
     def test_pubmed_empty_fore_name_uses_initials_and_retains_incomplete_flag(self):
         report,folder=self.pubmed('<Author><LastName>Smith</LastName><ForeName> </ForeName><Initials>AJ</Initials></Author>',complete='N')
-        self.assert_authors(report,folder,['Smith AJ'],complete=False)
+        self.assert_authors(report,folder,['AJ Smith'],complete=False)
 
     def test_pubmed_no_initials_does_not_invent_given_name(self):
         report,folder=self.pubmed('<Author><LastName>Smith</LastName></Author>')

@@ -51,7 +51,7 @@ class RetryDeferred(ResearchError):
 
 
 SETTINGS = {'max_bytes': 100 * 1024 * 1024, 'version_policy': 'any', 'validation_seconds': 30}
-PDF_VALIDATION_VERSION = 'article-evidence-v4'
+PDF_VALIDATION_VERSION = 'article-evidence-v5'
 _RETRY_NOT_BEFORE = {}
 _PDF_EXPECTED = {}
 _ARTICLE_CONTEXT = ContextVar('article_context', default=None)
@@ -761,6 +761,29 @@ def cached_pdf(path: Path) -> bool:
         info = validate_pdf_file(path, record.get('expected', {}))
         valid = record.get("artifact") == path.name and all(record.get(key) == value for key, value in info.items())
         if valid:
+            # Historical evidence proves the stored artifact has not changed;
+            # a new provider response may describe a corrected/enriched target.
+            # Resume without current metadata deliberately keeps the historical
+            # expectation. Never rewrite either artifact just to check a cache.
+            from research_cli import METADATA
+            current = {**_PDF_EXPECTED.get(str(path), {}), **(_ARTICLE_CONTEXT.get() or {})}
+            identity = current.get('doi') or current.get('identity') or record['requested_id']
+            current = {**METADATA.get(normalize_doi(identity), {}), **current}
+            if not current.get('doi') and re.match(r'^(?:doi:)?10\.\d+/', str(identity), re.I):
+                current['doi'] = normalize_doi(identity)
+            if not current.get('arxiv_id') and str(identity).startswith('arxiv:'):
+                current['arxiv_id'] = str(identity)[6:]
+            expected = {**record['expected'], **current}
+            identity_fields = ('doi', 'arxiv_id', 'title', 'authors', 'journal', 'venue', 'publicationName')
+            if any(expected.get(key) != record['expected'].get(key) for key in identity_fields):
+                current_info = validate_pdf_file(path, expected)
+                validation = current_info['validation']
+                if (validation['identity_status'] == 'identity_mismatch'
+                        or validation['document_kind'] == 'supplement'
+                        or any(current_info[key] != info[key] for key in ('sha256', 'bytes', 'pages'))):
+                    return False
+                record = {**record, 'expected': expected, 'validation': validation,
+                          'resolved_id': record['requested_id'] if validation['identity_status'] == 'identity_verified' else ''}
             _record_artifact(path, record, True)
         return valid
     except (OSError, ValueError, ResearchError):

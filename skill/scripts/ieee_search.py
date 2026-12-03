@@ -18,6 +18,7 @@ IEEE 官方 API Key 申請：
     https://developer.ieee.org/
 """
 
+from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
@@ -163,28 +164,23 @@ def search_ieee_api(query: str, count: int = 10, start: int = 1) -> dict:
     r.raise_for_status()
     data    = metadata_object(r.json())
     total   = data.get("total_records", 0)
-    entries = metadata_records(data, "articles")
-
-    results = []
-    for e in entries:
-        article_id = str(e.get("article_number", ""))
-        results.append({
-            "title":       e.get("title", "N/A"),
-            "authors":     [a["full_name"] for a in e.get("authors", {}).get("authors", [])
-                            if a.get("full_name")],
-            "authors_complete": bool(e.get("authors", {}).get("authors")) and all(
-                a.get("full_name") for a in e.get("authors", {}).get("authors", [])),
-            "journal":     e.get("publication_title", "N/A"),
-            "date":        e.get("publication_date", "N/A"),
-            "doi":         e.get("doi", ""),
-            "article_id":  article_id,
-            "cited_by":    e.get("citing_paper_count", 0),
-            "open_access": e.get("access_type", "") == "OPEN_ACCESS",
-            "type":        e.get("content_type", "N/A"),
-            "abstract":    e.get("abstract", ""),
-            "pdf_url":     e.get("pdf_url", ""),
-        })
+    entries = metadata_items(data, "articles")
+    results = parse_items(entries, _parse_ieee_api_item, "ieee_search")
     return {"total": total, "results": results}
+
+
+def _parse_ieee_api_item(e):
+    record_title = metadata_title(e)
+    article_id = str(field(e, "article_number", (str, int), ""))
+    author_container = field(e, "authors", dict, {})
+    authors, complete, _ = names(author_container.get("authors"), key="full_name")
+    return {"title": record_title, "authors": authors, "authors_complete": complete,
+            "journal": field(e, "publication_title", str, "N/A"),
+            "date": field(e, "publication_date", str, "N/A"), "doi": field(e, "doi", str, ""),
+            "article_id": article_id, "cited_by": field(e, "citing_paper_count", (int, float), 0),
+            "open_access": field(e, "access_type", str, "") == "OPEN_ACCESS",
+            "type": field(e, "content_type", str, "N/A"), "abstract": field(e, "abstract", str, ""),
+            "pdf_url": field(e, "pdf_url", str, ""), "provider_record": e}
 
 
 # ── Mode 3: Scrapling（完全獨立，直接爬取 IEEE Xplore）─────────────────────

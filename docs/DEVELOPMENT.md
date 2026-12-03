@@ -2,7 +2,7 @@
 
 ## 原始碼與正式安裝
 
-`skill/` 是 repository 工作區；初始化時從已驗證的 2.2.3 發行 manifest 取得正式檔案，並與現有安裝逐檔核對。這次整理不修改任何技能程式或私密設定。
+`skill/` 是 repository 工作區；初始化時從已驗證的 2.2.3 發行 manifest 取得正式檔案，並與現有安裝逐檔核對。後續版本在此基線上修正；私密設定始終保留在專用外部路徑。
 
 後續修改先在 `skill/` 完成。完成測試及新版本封裝後，再將同一組已驗證檔案更新到現有唯一安裝位置。不要以新增註冊入口來切換版本，也不要直接修改已發行 ZIP。若正式安裝有 repository 以外的修改，先比較差異，避免盲目覆蓋。
 
@@ -19,7 +19,7 @@ python -B -X utf8 -m unittest discover -s skill/tests -v
 python -B -X utf8 skill/scripts/paper_research.py --capabilities
 ```
 
-2.2.3 的完整 suite 共 332 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
+2.2.4 的完整 suite 共 371 項；Windows 驗收要求零失敗、錯誤與跳過。其他平台的唯一允許 skip 與原生測試界線見 `skill/references/validation.md`。測試使用合成資料，不需要真實 API Key。
 
 保存 interpreter／依賴版本、來源雜湊、實際測試 log、pass/fail/skip 數。原始證據存於被忽略的 `audits/<日期與任務>/`，僅將去除私密資訊的結果摘要放入 `reports/`。離線通過不能代替遠端 API、訂閱權限或其他電腦的實測。
 

@@ -50,7 +50,7 @@ class ProviderReleaseB(unittest.TestCase):
         row = MODULES['pubmed_search']._parse_pubmed_xml(self.pubmed_xml())[0]
         normalized = MODULES['research_records'].normalize_record(row, 'pubmed_search')
         self.assertEqual(len(normalized['authors']), 8)
-        self.assertIn('Author7 A', normalized['authors'])
+        self.assertIn('A Author7', normalized['authors'])
         self.assertTrue(normalized['authors_complete'])
 
     def test_pubmed_source_incomplete_author_list_is_flagged(self):

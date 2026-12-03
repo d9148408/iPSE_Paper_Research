@@ -49,8 +49,8 @@ For full release verification, install the test dependencies and require zero fa
 ## Release archive
 
 ```bash
-<python> <skill>/scripts/manage_skill.py package --output <outside-skill>/ipse-paper-research-2.2.3.zip
-<python> <skill>/scripts/manage_skill.py verify <outside-skill>/ipse-paper-research-2.2.3.zip
+<python> <skill>/scripts/manage_skill.py package --output <outside-skill>/ipse-paper-research-2.2.4.zip
+<python> <skill>/scripts/manage_skill.py verify <outside-skill>/ipse-paper-research-2.2.4.zip
 ```
 
 The packager includes only skill instructions, scripts, references, UI metadata and tests. It rejects private .env files, nonempty config templates, unexpected artifacts, machine-specific paths and configured private values. It omits bytecode caches. Every included file has SHA-256 and byte count in `package-manifest.json`; ZIP timestamps are fixed for reproducibility. Never distribute local audit directories, downloaded PDFs, logs, real configuration, or virtual environments. Repackaging an unpacked archive is supported; its old generated package-manifest is replaced.

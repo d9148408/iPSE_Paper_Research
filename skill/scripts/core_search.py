@@ -35,6 +35,7 @@ API Key 申請（免費）：https://core.ac.uk/services/api
     在指定 .env 設定 CORE_API_KEY（不使用環境變數覆寫）
 """
 
+from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names, objects
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
@@ -133,7 +134,7 @@ def search_core(query: str, count: int = 10, year: int = None) -> dict:
 
         data     = metadata_object(r.json())
         total    = data.get("totalHits", total)
-        page_res = metadata_records(data, "results")
+        page_res = metadata_items(data, "results")
         if not page_res:
             break
         all_results.extend(page_res)
@@ -149,55 +150,30 @@ def search_core(query: str, count: int = 10, year: int = None) -> dict:
             break
         time.sleep(_REQ_INTERVAL)
 
-    results = []
-    for item in all_results:
-        authors_raw = item.get("authors", []) or []
-        authors = [a["name"] for a in authors_raw[:5] if a.get("name")]
-
-        # 年份
-        year_pub = str(item.get("yearPublished") or "N/A")
-
-        # 期刊
-        journals = item.get("journals") or []
-        if isinstance(journals, list) and journals:
-            journal = journals[0].get("title") or journals[0].get("name") or "N/A"
-        else:
-            journal = str(journals) if journals else "N/A"
-
-        # PDF / 下載連結
-        download_url = item.get("downloadUrl") or ""
-        links = item.get("links") or []
-        if not download_url:
-            for lk in links:
-                if lk.get("type") == "download":
-                    download_url = lk.get("url", "")
-                    break
-
-        # ArXiv ID → 建立 ArXiv PDF 連結（備用）
-        arxiv_id = item.get("arxivId") or ""
-        arxiv_pdf = f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else ""
-
-        doi = (item.get("doi") or "").strip()
-
-        results.append({
-            "core_id":      item.get("id", ""),
-            "output_ids":   item.get("outputs") or [],
-            "title":        item.get("title") or "N/A",
-            "authors":      authors,
-            "authors_complete": bool(authors) and len(authors) == len(authors_raw),
-            "journal":      journal,
-            "year":         year_pub,
-            "doi":          doi,
-            "arxiv_id":     arxiv_id,
-            "cited_by":     item.get("citationCount") or 0,
-            "is_oa":        None,   # CORE metadata 未必提供逐篇授權狀態
-            "abstract":     re.sub(r"\s+", " ", item.get("abstract") or "").strip(),
-            "download_url": download_url,
-            "arxiv_pdf":    arxiv_pdf,
-            "source_urls":  item.get("sourceFulltextUrls") or [],
-        })
-
+    results = parse_items(all_results, _parse_core_item, "core_search")
     return {"total": total, "results": results[:target]}
+
+
+def _parse_core_item(item):
+    record_title = metadata_title(item)
+    authors, complete, _ = names(item.get("authors"), limit=5)
+    journals = objects(item, "journals")
+    journal = (field(journals[0], "title", str, "") or field(journals[0], "name", str, "") or "N/A") if journals else "N/A"
+    download_url = field(item, "downloadUrl", str, "")
+    links = objects(item, "links")
+    if not download_url:
+        download_url = next((field(link, "url", str, "") for link in links
+                             if field(link, "type", str, "") == "download"), "")
+    arxiv_id = field(item, "arxivId", str, "")
+    return {"core_id": field(item, "id", (str, int), ""),
+            "output_ids": field(item, "outputs", list, []), "title": record_title,
+            "authors": authors, "authors_complete": complete, "journal": journal,
+            "year": str(field(item, "yearPublished", (str, int), "N/A")),
+            "doi": field(item, "doi", str, "").strip(), "arxiv_id": arxiv_id,
+            "cited_by": field(item, "citationCount", (int, float), 0), "is_oa": None,
+            "abstract": re.sub(r"\s+", " ", field(item, "abstract", str, "")).strip(),
+            "download_url": download_url, "arxiv_pdf": f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
+            "source_urls": field(item, "sourceFulltextUrls", list, []), "provider_record": item}
 
 
 def get_by_doi(doi: str) -> dict | None:
@@ -233,38 +209,7 @@ def get_by_doi(doi: str) -> dict | None:
     exact = [item for item in results if (item.get("doi") or "").strip().casefold() == doi.strip().casefold()]
     if not exact:
         raise ResearchError("CORE returned results with a different or missing DOI")
-    item = exact[0]
-    authors_raw = item.get("authors", []) or []
-    authors = [a["name"] for a in authors_raw[:5] if a.get("name")]
-
-    journals = item.get("journals") or []
-    journal = (journals[0].get("title") or "N/A") if journals else "N/A"
-    download_url = item.get("downloadUrl") or ""
-    links = item.get("links") or []
-    if not download_url:
-        for lk in links:
-            if lk.get("type") == "download":
-                download_url = lk.get("url", "")
-                break
-    arxiv_id = item.get("arxivId") or ""
-
-    return {
-        "core_id":      item.get("id", ""),
-            "output_ids":   item.get("outputs") or [],
-        "title":        item.get("title") or "N/A",
-        "authors":      authors,
-        "authors_complete": bool(authors) and len(authors) == len(authors_raw),
-        "journal":      journal,
-        "year":         str(item.get("yearPublished") or "N/A"),
-        "doi":          (item.get("doi") or "").strip(),
-        "arxiv_id":     arxiv_id,
-        "cited_by":     item.get("citationCount") or 0,
-        "is_oa":        None,
-        "abstract":     re.sub(r"\s+", " ", item.get("abstract") or "").strip(),
-        "download_url": download_url,
-        "arxiv_pdf":    f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
-        "source_urls":  item.get("sourceFulltextUrls") or [],
-    }
+    return parse_items([exact[0]], _parse_core_item, "core_search")[0]
 
 
 # ── Mode 3: Scrapling ─────────────────────────────────────────────────────────

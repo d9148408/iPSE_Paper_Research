@@ -117,7 +117,7 @@ class ProviderRepairs221(unittest.TestCase):
     def test_pubmed_scrapling_uses_efetch_complete_authors_and_sections(self):
         row = self.pubmed_row(self.pubmed_xml())
         normalized = R.normalize_record(row, 'pubmed_search')
-        self.assertEqual(normalized['authors'], [f'Author{i} A' for i in range(7)])
+        self.assertEqual(normalized['authors'], [f'A Author{i}' for i in range(7)])
         self.assertTrue(normalized['authors_complete'])
         self.assertEqual(row['title'], 'Complete study')
         self.assertEqual(normalized['abstract'], 'BACKGROUND: Full background.\n\nRESULTS: Complete result.\n\nCONCLUSIONS: Complete conclusion.')

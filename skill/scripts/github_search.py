@@ -1,3 +1,4 @@
+from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import positive_int, safe_get, metadata_records, run_cli, _atomic_write
 import argparse
@@ -9,6 +10,12 @@ from env_loader import load_env
 
 
 OUTPUT_DIR = Path('github_repositories')
+
+
+def _parse_repository(row):
+    return {'kind': 'repository', 'title': metadata_title(row, 'full_name'),
+            'url': field(row, 'html_url', str, ''), 'abstract': field(row, 'description', str, ''),
+            'stars': field(row, 'stargazers_count', (int, float), 0), 'provider_record': row}
 
 
 def main() -> None:
@@ -27,9 +34,7 @@ def main() -> None:
         headers['Authorization'] = 'Bearer ' + os.environ['GITHUB_TOKEN']
     response = safe_get('https://api.github.com/search/repositories', params={'q': args.query, 'per_page': args.count}, headers=headers)
     response.raise_for_status()
-    records = [{'kind': 'repository', 'title': row['full_name'], 'url': row['html_url'],
-                'abstract': row.get('description') or '', 'stars': row.get('stargazers_count', 0)}
-               for row in metadata_records(response.json(), 'items')]
+    records = parse_items(metadata_items(response.json(), 'items'), _parse_repository, 'github_search')
     capture_records(records, 'github_search')
     for row in records:
         print(row['title'], row['url'], 'stars=', row['stars'])

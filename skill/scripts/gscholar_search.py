@@ -32,6 +32,7 @@ SerpAPI Key 申請與方案：https://serpapi.com/
 """
 
 from research_common import download_exact_arxiv_match
+from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, objects
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
@@ -219,15 +220,13 @@ def search_serpapi(query: str, count: int = 10, year: int = None) -> dict:
                 and (data.get("search_information") or {}).get("organic_results_state") == "Fully empty"):
             page_items = []
         else:
-            page_items = metadata_records(data, "organic_results")
+            page_items = metadata_items(data, "organic_results")
 
         if not page_items:
             break
 
-        for item in page_items:
-            all_results.append(_parse_serpapi_result(item))
-            if len(all_results) >= count:
-                break
+        all_results.extend(parse_items(page_items[:count - len(all_results)], _parse_serpapi_result,
+                                       "gscholar_search", previous=all_results))
 
         if len(page_items) < page_size or len(all_results) >= count:
             break
@@ -241,17 +240,18 @@ def search_serpapi(query: str, count: int = 10, year: int = None) -> dict:
 def _parse_serpapi_result(item: dict) -> dict:
     """將 SerpAPI organic_result 轉換為統一格式。"""
     # 作者資訊
-    pub_info = item.get("publication_info", {})
-    authors_raw = pub_info.get("authors", [])
+    record_title = metadata_title(item)
+    pub_info = field(item, "publication_info", dict, {})
+    authors_raw = field(pub_info, "authors", list, [])
     if authors_raw:
         authors = [a["name"].strip() for a in authors_raw[:5]
                         if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
     else:
-        summary = pub_info.get("summary", "")
+        summary = field(pub_info, "summary", str, "")
         authors = summary.split(" - ")[0].strip() if " - " in summary else "N/A"
 
     # 期刊 / 年份（從 summary 解析：「Authors - Journal, Year - ...」）
-    summary = pub_info.get("summary", "")
+    summary = field(pub_info, "summary", str, "")
     journal = "N/A"
     year    = "N/A"
     parts   = summary.split(" - ")
@@ -263,25 +263,26 @@ def _parse_serpapi_result(item: dict) -> dict:
             journal = venue_year[:m.start()].rstrip(", ").strip() or "N/A"
 
     # PDF 連結
-    resources  = item.get("resources", []) or []
+    resources = objects(item, "resources")
     eprint_url = ""
     for res in resources:
-        file_format = res.get("file_format", "").lower()
+        file_format = field(res, "file_format", str, "").lower()
         if file_format == "pdf":
-            eprint_url = res.get("link", "")
+            eprint_url = field(res, "link", str, "")
             break
     if not eprint_url:
         # 有時在 inline_links
-        il = item.get("inline_links", {})
+        il = field(item, "inline_links", dict, {})
         for val in il.values():
-            if isinstance(val, dict) and val.get("link", "").endswith(".pdf"):
+            if isinstance(val, dict) and field(val, "link", str, "").endswith(".pdf"):
                 eprint_url = val["link"]
                 break
 
-    cited_by = item.get("inline_links", {}).get("cited_by", {}).get("total", 0) or 0
+    inline = field(item, "inline_links", dict, {})
+    cited_by = field(field(inline, "cited_by", dict, {}), "total", (int, float), 0)
 
     return {
-        "title":      item.get("title", "N/A"),
+        "title":      record_title,
         "authors":    authors,
         "authors_complete": bool(authors) and (len(authors) == len(authors_raw) if isinstance(authors, list) else True),
         "authors_truncated": isinstance(authors_raw, list) and len(authors_raw) > 5,
@@ -289,9 +290,10 @@ def _parse_serpapi_result(item: dict) -> dict:
         "year":       year,
         "doi":        "",
         "cited_by":   cited_by,
-        "abstract":   re.sub(r"\s+", " ", item.get("snippet", "")).strip(),
+        "abstract":   re.sub(r"\s+", " ", field(item, "snippet", str, "")).strip(),
         "eprint_url": eprint_url,
-        "pub_url":    item.get("link", ""),
+        "pub_url":    field(item, "link", str, ""),
+        "provider_record": item,
         "is_oa":      bool(eprint_url),
         "source":     "Google Scholar (SerpAPI)",
     }

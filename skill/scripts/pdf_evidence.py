@@ -50,9 +50,10 @@ def primary_doi_evidence(first, expected='', publication_names=()):
             continue
         raw_prefix = line[:match.start()]
         prefix = raw_prefix.strip(' |;\t')
-        # A bare DOI line or a publication header is strong identity evidence.
-        # Author/year references and prose such as "see DOI: ..." are not.
-        header = not prefix or bool(re.fullmatch(
+        # A bare DOI line is a header only before a recognized body section:
+        # line wrapping can leave a prose citation alone on the following line.
+        # Explicit publication labels remain recognizable independently.
+        header = (before_body and not prefix) or bool(re.fullmatch(
             r'(?:(?:research|original|review|journal)\s+article|article|review|'
             r'published(?:\s+online)?[^.!?]*|accepted[^.!?]*|'
             r'(?:e?issn|volume|vol\.|issue|journal)\b[^!?]*)', prefix, re.I))
@@ -92,8 +93,13 @@ def article_evidence(data, expected):
         authors = [authors.split(',')[0]]
     first_author = (_author_comparison_name(unicodedata.normalize('NFC', authors[0])).split()[-1:]
                     if authors else [])
-    author_match = bool(first_author and first_author[0] in
-                        normalize_text(unicodedata.normalize('NFC', identity_first)).split())
+    author_text = normalize_text(unicodedata.normalize('NFC', identity_first))
+    author_title = normalize_text(unicodedata.normalize('NFC', expected.get('title') or ''))
+    if len(author_title) >= 15:
+        # Title words cannot also serve as independent author evidence. Work
+        # after normalization so line wrapping and punctuation behave alike.
+        author_text = author_text.replace(author_title, ' ')
+    author_match = bool(first_author and first_author[0] in author_text.split())
     supplement = bool(re.search(r'^\s*(?:supporting information|supplementary (?:information|material|data))(?:\s*$|\s*[:\-])', first[:5000], re.I | re.M))
     arxiv = str(expected.get('arxiv_id') or '')
     primary_arxiv = re.findall(r'^\s*arxiv\s*:\s*((?:\d{4}\.\d{4,5}|[a-zA-Z][a-zA-Z.\-]+/\d{7})(?:v[1-9]\d*)?)(?![\w.])', identity_first[:3000], re.I | re.M)

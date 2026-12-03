@@ -2,13 +2,13 @@
 
 跨來源學術文獻搜尋、書目整理與合法可取得的 PDF 下載工具。技能採 Agent 通用設計，需由執行環境提供 Python、檔案存取與 HTTPS 能力。
 
-目前版本為 **2.2.3**。本 repository 於 2026-12-04 以正式安裝與已發行技能 ZIP 逐檔一致的內容建立原始碼基線。
+目前版本為 **2.2.4**。本 repository 於 2026-12-04 以正式安裝與已發行技能 ZIP 逐檔一致的內容建立原始碼基線。
 
-本次複審確認仍有待修正缺陷，詳見 [2.2.3 複審報告](reports/2026-12-04-v2.2.3-review.md)。原版程式與發行包保持不變，供後續修正及回歸比對。
+2.2.3 複審確認的 8 項問題已在 2.2.4 修正，新增 39 項回歸測試。原始碼、解壓版與正式安裝各通過 371 項測試；詳見 [修正與驗證報告](reports/2026-12-04-v2.2.4-release.md)。舊版發行包與原始審查紀錄保留。
 
 - [技能使用說明](skill/SKILL.md)
-- [2.2.3 最終分享包](dist/ipse-paper-research-2.2.3-share.zip)
-- [接收端安裝指令](dist/2.2.3/INSTALL_AGENT_zh-TW.md)
+- [2.2.4 最終分享包](dist/ipse-paper-research-2.2.4-share.zip)
+- [接收端安裝指令](dist/2.2.4/INSTALL_AGENT_zh-TW.md)
 - [開發與發行流程](docs/DEVELOPMENT.md)
 - [專案資料分工](docs/PROJECT_LAYOUT.md)
 - [複審報告索引](reports/README.md)

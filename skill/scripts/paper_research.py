@@ -16,6 +16,7 @@ from research_records import merge_records, export_records
 from s2_fallback import add_arguments, validate_fallback
 from process_runner import run_tree
 from research_capabilities import SOURCES, DOI_SOURCES, PROVIDERS
+from batch_state import InvalidBatch, validate_saved_batch, validate_result
 
 def reusable(job, download):
     from research_common import cached_pdf
@@ -143,12 +144,51 @@ def share_cooldowns(blocked_sources, fallback_cooldowns):
             blocked_sources[source] = {'message': 'Source deferred by provider rate limit', 'retry_at': deadline}
 
 
-def execute_job(job, request, output, timeout):
-    from research_common import ResearchError, _atomic_write, safe_error
+def next_evidence(job, request, output):
+    """Preserve uncheckpointed child evidence and reserve the next unused name.
+
+    An orphan is not a committed successful parent job. Retain usable metadata
+    and retry deadlines as interrupted evidence, then let normal resume retry.
+    """
     attempt = len(job.get('history', [])) + 1
     evidence = output / 'runs' / request['run_id'] / f"{job['id']}-{attempt}.json"
-    if evidence.exists():
-        raise ResearchError('Refusing to reuse an existing child manifest: ' + str(evidence))
+    while any(p.exists() or p.is_symlink() for p in (evidence, evidence.with_suffix('.log'))):
+        try:
+            partial = json.loads(evidence.read_text(encoding='utf-8'))
+            validate_result(partial)
+        except (OSError, ValueError):
+            partial = {}
+        job.setdefault('history', []).append({'manifest': str(evidence), 'exit_code': 2,
+            'status': 'interrupted', 'observed_exit_code': partial.get('exit_code')})
+        # Keep source/origin deadlines even when a subsequent orphan contains
+        # no useful data. Do not adopt orphan exit 0 as committed success.
+        origins = {}
+        previous = job.get('result') or {}
+        collect_origin_cooldowns(previous, origins)
+        collect_origin_cooldowns(partial, origins)
+        deferred = [item for item in (future_deferral(previous), future_deferral(partial)) if item]
+        failure = {'type': 'InterruptedJob', 'message': 'Uncheckpointed child evidence preserved; retry required'}
+        if deferred:
+            failure['retry_at'] = max(item['retry_at'] for item in deferred)
+        fallback = {}
+        collect_fallback_cooldowns(previous, fallback)
+        collect_fallback_cooldowns(partial, fallback)
+        result = {**partial, 'exit_code': 2, 'status': 'interrupted',
+            'records': partial.get('records', []), 'downloads': partial.get('downloads', []),
+            'origin_cooldowns': origins, 'error': failure}
+        if fallback:
+            pe = dict(result.get('provider_evidence') or {})
+            pe['fallback_attempts'] = [{'source': s, 'retry_at': t} for s, t in fallback.items()]
+            result['provider_evidence'] = pe
+        job.update(status='failed', result=result)
+        attempt += 1
+        evidence = evidence.with_name(f"{job['id']}-{attempt}.json")
+    return evidence
+
+
+def execute_job(job, request, output, timeout):
+    from research_common import _atomic_write, safe_error
+    evidence = next_evidence(job, request, output)
     command = [sys.executable, '-X', 'utf8', str(Path(__file__).with_name(SOURCES[job['source']] + '.py')),
                '--output-dir', str(output / job['source']), '--manifest', str(evidence),
                '--version-policy', request['version_policy'], '--max-pdf-mb', str(request['max_pdf_mb'])]
@@ -252,9 +292,7 @@ def _run_request(parser, args, explicit):
         if args.query or args.doi or args.doi_list or args.source or args.download or args.manifest:
             parser.error('--resume uses the saved request; omit new lookup/source/download/manifest arguments')
         manifest = Path(args.resume).resolve()
-        report = json.loads(manifest.read_text(encoding='utf-8'))
-        if report.get('schema_version') != 1 or report.get('kind') != 'batch':
-            parser.error('Unsupported batch manifest')
+        report = validate_saved_batch(json.loads(manifest.read_text(encoding='utf-8')), SOURCES)
         request = report['request']
         output = Path(report['output_dir'])
         if args.output_dir and Path(args.output_dir).resolve() != output:
@@ -313,6 +351,11 @@ def _run_request(parser, args, explicit):
         result = plan(report['jobs'],request,args.job_timeout)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0 if result['locally_ready'] else 2
+    if args.resume:
+        # Reconcile before cooldown collection and retry-failed filtering. Plan
+        # stays read-only and does not inspect or mutate child attempt state.
+        for job in report['jobs']:
+            next_evidence(job, request, output)
     from research_common import SETTINGS
     SETTINGS.update(version_policy=request['version_policy'], max_bytes=request['max_pdf_mb'] * 1024 * 1024)
     blocked_sources = {}
@@ -374,6 +417,9 @@ def cli(argv=None):
         if not offline:
             load_env()
         return _run_request(parser, args, explicit)
+    except InvalidBatch as error:
+        print(str(error), file=sys.stderr)
+        return 2
     except (RuntimeError, OSError, ValueError) as error:
         if offline:
             print('Offline inspection failed: '+type(error).__name__,file=sys.stderr)
