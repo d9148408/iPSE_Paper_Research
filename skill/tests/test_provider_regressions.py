@@ -264,7 +264,9 @@ class Regressions(unittest.TestCase):
         import curl_cffi.requests as cffi
         session=MagicMock();session.__enter__.return_value=session
         session.get.return_value=response(content=PDF,headers={'Content-Type':'application/pdf'})
-        with tempfile.TemporaryDirectory() as d,patch.object(cffi,'Session',return_value=session):
+        # 2.2.8: the full-text API needs a key even in --scrapling mode.
+        with tempfile.TemporaryDirectory() as d,patch.object(cffi,'Session',return_value=session), \
+                patch.object(M['elsevier_search'],'API_KEY','fixture-key'):
             ok=M['elsevier_search'].download_pdf_scrapling('', 'Fixture', Path(d), pii='S1234567890123456')
             manifests=list(Path(d).glob('*.pdf.json'))
             self.assertEqual(json.loads(manifests[0].read_text(encoding='utf-8'))['requested_id'],'pii:S1234567890123456')

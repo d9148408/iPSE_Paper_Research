@@ -7,6 +7,7 @@ The file is authoritative; inherited credentials cannot select another source.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -43,26 +44,76 @@ CONFIG_KEYS = frozenset({
 })
 
 
-def _parse_env_line(line: str) -> tuple[str, str] | None:
+# Template text left in place of a value, e.g. "your_s2_key" or "<key>".
+_PLACEHOLDER = re.compile(r"(?i)your[_\-\s].*|<[^>]*>|x{3,}|changeme|paste\b.*|replace\b.*|todo")
+LOAD_ERROR = None
+
+
+def is_placeholder(value):
+    """Template text such as "your_s2_key"; an e-mail address never is."""
+    return '@' not in value and bool(_PLACEHOLDER.fullmatch(value))
+
+
+class ConfigError(OSError):
+    pass
+
+
+def _parse_env_line(line: str) -> tuple[str, str | None] | None:
+    """Return (key, value); value is None when it cannot be read reliably.
+
+    A value may be quoted with matching quotes. Without quotes, " #" starts a
+    comment. A placeholder or an unmatched quote is not a value.
+    """
     line = line.strip()
     if not line or line.startswith("#") or "=" not in line:
         return None
 
     key, value = line.split("=", 1)
     key = key.strip()
-    value = value.strip().strip("\"'")
     if not key:
         return None
+    value = value.strip()
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        after = value[end + 1:].strip() if end > 0 else ""
+        if end < 0 or (after and not after.startswith("#")):
+            return key, None
+        value = value[1:end].strip()
+    else:
+        value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
+        if value[-1:] in ("'", '"'):
+            return key, None
+    if is_placeholder(value):
+        return key, None
     return key, value
 
 
-def load_env() -> None:
-    """Read the sole configuration file, or raise if it cannot be read."""
-    lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+def load_env(strict: bool = True) -> None:
+    """Read the sole configuration file.
+
+    strict=False keeps an import from failing: the problem is kept in
+    LOAD_ERROR and reported when the command starts its run (configure_common),
+    so that it ends with exit 2 and a run manifest instead of a traceback.
+    """
+    global LOAD_ERROR
+    try:
+        lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as error:
+        reason = "it does not exist" if isinstance(error, FileNotFoundError) else (
+            "it is not UTF-8 text" if isinstance(error, UnicodeError) else type(error).__name__)
+        LOAD_ERROR = (f"Cannot read the configuration file {ENV_FILE} ({reason}). Create it with "
+                      "manage_skill.py init-config or save it as UTF-8, then check it with "
+                      "manage_skill.py doctor --check-config")
+        for key in CONFIG_KEYS:
+            os.environ.pop(key, None)
+        if strict:
+            raise ConfigError(LOAD_ERROR) from None
+        return
+    LOAD_ERROR = None
     values: dict[str, str] = {}
     for line in lines:
         parsed = _parse_env_line(line)
-        if not parsed:
+        if not parsed or parsed[1] is None:
             continue
         key, value = parsed
         if key in CONFIG_KEYS:

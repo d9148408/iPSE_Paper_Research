@@ -6,25 +6,31 @@ No real API keys are bundled in this skill. `scripts/env_loader.py` loads the de
 
 Use the OS-specific dedicated path in [install-config.md](install-config.md). On Windows it remains `~/AppData/Local/ipse-paper-research/.env`. Run `manage_skill.py init-config` once on a new computer; preserve an existing file.
 
-Only the variables in the table below are loaded. Their file values replace inherited process values; inherited variables absent from the file are removed from the child Python process so other tools cannot silently supply credentials. Unrelated environment variables are left unchanged. Missing optional credentials use the script's existing no-key behavior. A missing or unreadable file raises an error.
+Only the variables in the table below are loaded. Their file values replace inherited process values; inherited variables absent from the file are removed from the child Python process so other tools cannot silently supply credentials. Unrelated environment variables are left unchanged. Missing optional credentials use the script's existing no-key behavior. A missing file, or one that is not UTF-8 text, stops the run with exit code 2 and a run manifest that names the file; `manage_skill.py doctor --check-config` checks it without printing values.
+
+A value may be quoted with matching quotes. Outside quotes, ` #` starts a comment. A value with an unmatched quote, or template text such as `your_s2_key`, `<key>` or `paste key here`, is treated as blank and reported by `doctor --check-config` as `unusable_value`.
 
 Edit this existing private file when updating credentials. Do not print its values or copy it into installation archives.
 
-Example `.env` format:
+Example `.env` format, with every loaded name. Fill in only the values you have; a blank value means not configured:
 
 ```text
-ELSEVIER_API_KEY=your_elsevier_key
-SPRINGER_OA_API_KEY=your_springer_oa_key
-SPRINGER_META_API_KEY=your_springer_meta_key
-NCBI_API_KEY=your_ncbi_key
-NCBI_EMAIL=research@example.edu
-WILEY_TDM_TOKEN=your_wiley_token
-CORE_API_KEY=your_core_key
-S2_API_KEY=your_s2_key
-UNPAYWALL_EMAIL=research@example.edu
-SERPAPI_KEY=your_serpapi_key
-TANDF_API_KEY=your_tandf_key
-GITHUB_TOKEN=your_github_token
+CROSSREF_EMAIL=
+OPENALEX_API_KEY=
+ELSEVIER_API_KEY=
+SPRINGER_OA_API_KEY=
+SPRINGER_META_API_KEY=
+SPRINGER_API_KEY=
+NCBI_API_KEY=
+NCBI_EMAIL=
+WILEY_TDM_TOKEN=
+CORE_API_KEY=
+S2_API_KEY=
+UNPAYWALL_EMAIL=
+IEEE_API_KEY=
+SERPAPI_KEY=
+TANDF_API_KEY=
+GITHUB_TOKEN=
 ```
 
 Do not place real keys in `scripts/requirements.txt`, `SKILL.md`, or any committed skill file.
@@ -60,9 +66,10 @@ References: [ArXiv API manual](https://info.arxiv.org/help/api/user-manual.html)
 
 ## Optional Scrapling Setup
 
-Only install this mode when a task explicitly needs it:
+The tested lock file `scripts/requirements-lock.txt` already pins Scrapling and `curl_cffi`; install from it rather than from unpinned package names. The default API routes need no browser.
+
+Scrapling modes that drive a browser also need browser binaries. Download them only when a task explicitly needs such a mode, since this fetches browsers from the internet:
 
 ```bash
-python -m pip install "scrapling[fetchers]" curl_cffi
 scrapling install
 ```

@@ -158,33 +158,27 @@ class Release220(unittest.TestCase):
         parent.write_text('import json,sys,subprocess,time\nfrom pathlib import Path\np=Path(sys.argv[sys.argv.index("--manifest")+1]);p.parent.mkdir(parents=True,exist_ok=True)\np.write_text(json.dumps({"exit_code":0,"records":[],"downloads":[],"progress":"metadata complete"}))\nsubprocess.Popen([sys.executable,'+repr(str(leaf))+'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nprint("fixture-started fake-private-key",flush=True)\nPath('+repr(str(parent_ready))+').touch()\ntime.sleep(30)\n',encoding='utf-8')
         # Establish that the evidence was emitted and the descendant exists
         # before testing the after-start timeout path. The production runner's
-        # actual communicate/timeout/Job Object cleanup remain in use.
+        # actual wait/timeout/Job Object cleanup remain in use. (2.2.8: the
+        # runner waits in slices instead of communicate(), so the gate moved.)
         real_popen=PR.subprocess.Popen
         observed_timeouts=[]
         def ready_process(*args,**kwargs):
             process=real_popen(*args,**kwargs)
-            real_communicate=process.communicate
+            real_wait=process.wait
             first=True
-            def communicate(input=None,timeout=None):
+            def wait(timeout=None):
                 nonlocal first
                 observed_timeouts.append(timeout)
                 if first:
                     first=False
-                    # Windows worker waits for this existing assignment gate.
-                    if input is not None:
-                        process.stdin.write(input)
-                        process.stdin.flush()
-                        process.stdin.close()
-                        process.stdin=None
-                        input=None
                     deadline=time.monotonic()+15
                     while not (parent_ready.exists() and leaf_ready.exists()):
                         self.assertIsNone(process.poll(),'Fixture exited before readiness')
                         self.assertLess(time.monotonic(),deadline,'Fixture readiness deadline exceeded')
                         time.sleep(0.01)
                     release_leaf.touch()
-                return real_communicate(input=input,timeout=timeout)
-            process.communicate=communicate
+                return real_wait(timeout=timeout)
+            process.wait=wait
             return process
         job={'id':'timeout','source':'s2','mode':'query','value':'fixture'}
         request=dict(run_id='run',download=False,count=1,version_policy='any',max_pdf_mb=100)
@@ -192,7 +186,9 @@ class Release220(unittest.TestCase):
              patch.dict(os.environ,{'S2_API_KEY':'fake-private-key'}), patch.object(PR.subprocess,'Popen',side_effect=ready_process):
             B.execute_job(job,request,self.root,1.5)
         self.assertTrue(parent_ready.exists() and leaf_ready.exists())
-        self.assertEqual(observed_timeouts,[1.5,5])
+        # Waits never exceed the job budget; the last one follows the stop.
+        self.assertTrue(observed_timeouts and all(t is not None and t<=5 for t in observed_timeouts))
+        self.assertLessEqual(observed_timeouts[0],1.5)
         self.assertEqual(job['result']['status'],'timeout')
         self.assertEqual(job['result']['progress'],'metadata complete')
         log=(self.root/'runs/run/timeout-1.log').read_text()

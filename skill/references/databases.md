@@ -81,15 +81,16 @@ Supported venues: ACL · EMNLP · NAACL · EACL · COLING · Findings · CoNLL �
 Two-stage search: event listing (1 req) → title filter → detail fetch (hits only)
 
 ## 8. Springer Nature — `springer_search.py` → `springer_papers/`
-Configure `SPRINGER_OA_API_KEY` or `SPRINGER_META_API_KEY` for the corresponding API mode. No credentials are included; without a configured key, the default route uses Crossref.
+Configure `SPRINGER_OA_API_KEY` or `SPRINGER_META_API_KEY` for the corresponding API mode. No credentials are included. Without `--oa`, `--meta` or `--scrapling`, a search uses the OA API when an OA key is configured, otherwise the Meta API when only a Meta key is configured, otherwise Crossref.
 ```bash
-python springer_search.py -q "deep learning" -n 5 --download          # Uses configured OA API; otherwise Crossref
+python springer_search.py -q "deep learning" -n 5 --download          # OA API, else Meta API, else Crossref
 python springer_search.py -q "deep learning medical" --oa --download   # OA API (free PDFs)
 python springer_search.py -q "federated learning" --meta -n 10         # Meta API (all)
 python springer_search.py --doi 10.1007/s10462-023-10466-8 --download
 python springer_search.py -q "neural network" --scrapling --download
 ```
 OA API URL: `https://api.springernature.com/openaccess/json`
+API modes ask `keyword:"…"` first, then the phrase, then all words, because the basic plan cannot sort by relevance; a notice marks loose full-text matches. Quotes, field constraints and boolean operators are sent unchanged. `--year` uses `datefrom:`/`dateto:`.
 Abstract field: `{"h1":"Abstract","p":"..."}` — script auto-unpacks `"p"` key
 
 ## 9. PubMed / NCBI — `pubmed_search.py` → `pubmed_papers/`
@@ -121,7 +122,7 @@ python tandf_search.py --doi 10.1080/01495739.2024.2441200 --download
 python tandf_search.py -q "data science statistics" --save
 python tandf_search.py -q "civil engineering AI" --scrapling --download
 ```
-DOI prefixes: `10.1080/` (T&F) · `10.1201/` (CRC Press) · `10.4324/` (Routledge)
+Keyword search covers DOI prefixes `10.1080/` (T&F) and `10.1201/` (CRC Press). A `--doi` request is also accepted for `10.4324/` (Routledge) and `10.3109/` (former Informa Healthcare).
 
 ## 12. CORE — `core_search.py` → `core_papers/`
 `CORE_API_KEY` is optional. Metadata acceptance does not establish expiry or a grace period. OA status is unknown unless supported by article-specific evidence.

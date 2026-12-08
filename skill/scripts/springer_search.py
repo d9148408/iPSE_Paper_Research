@@ -30,9 +30,10 @@ API Keys（在專用 .env 設定）：
 """
 
 from provider_metadata import items as metadata_items, parse_items, crossref_record
-from research_cli import add_common_arguments, configure_common, capture_records
+from research_cli import add_common_arguments, configure_common, capture_records, STATE
+from research_records import display_authors, normalize_text
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
 import os
 import re
 import json
@@ -44,7 +45,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 # API Keys（由上方 load_env 從專用 .env 載入）
 SPRINGER_OA_API_KEY   = os.environ.get("SPRINGER_OA_API_KEY", "")
 SPRINGER_META_API_KEY = os.environ.get("SPRINGER_META_API_KEY", "")
@@ -86,7 +87,6 @@ def search_crossref(query: str, count: int = 10,
         "select": ("DOI,title,author,container-title,published,abstract,"
                    "is-referenced-by-count,URL,link,license,type"),
         "sort":   "relevance",
-        "mailto": os.environ.get("NCBI_EMAIL") or os.environ.get("UNPAYWALL_EMAIL") or "",
     }
 
     r = safe_get(CROSSREF_URL, headers=HEADERS, params=params, timeout=30)
@@ -97,6 +97,15 @@ def search_crossref(query: str, count: int = 10,
 
     results = parse_items(items, _parse_crossref_item, "springer_search")
     return {"total": total, "results": results}
+
+
+def _abstract_text(raw):
+    """Springer abstracts may be text or {"h1": "Abstract", "p": ...}."""
+    if isinstance(raw, dict):
+        raw = raw.get("p", "")
+    if isinstance(raw, list):
+        raw = " ".join(str(x) for x in raw)
+    return re.sub(r"<[^>]+>", "", str(raw or "")).strip()
 
 
 def _parse_crossref_item(item):
@@ -120,31 +129,112 @@ def _springer_links(record: dict) -> tuple[str, str]:
     return pdf_link, html_url
 
 
+# ── Springer API requests ─────────────────────────────────────────────────────
+
+_SPRINGER_PAGE = 25  # The basic plan refuses larger pages.
+# Quotes, field constraints and boolean operators mean the caller wrote the query.
+_SPRINGER_SYNTAX = re.compile(r'"|(?<!\S)[a-z]+:\S|(?<!\S)(?:AND|OR|NOT)(?!\S)')
+
+
+def _springer_stages(query: str) -> list:
+    """The basic plan cannot sort by relevance, so ask the narrowest query first."""
+    if _SPRINGER_SYNTAX.search(query):
+        return [query]
+    stages = [f'keyword:"{query}"']
+    if len(query.split()) > 1:
+        stages.append(f'"{query}"')
+    return stages + [query]
+
+
+def _springer_relevance(record: dict, query: str) -> tuple:
+    phrase = normalize_text(query)
+    terms = set(phrase.split())
+    title = normalize_text(record.get("title"))
+    abstract = record.get("abstract")
+    abstract = normalize_text(abstract if isinstance(abstract, str) else _abstract_text(abstract))
+    return (f" {phrase} " in f" {title} ", len(terms & set(title.split())),
+            f" {phrase} " in f" {abstract} ", len(terms & set(abstract.split())))
+
+
+def _springer_page(url: str, api_key: str, label: str, q: str, size: int, start: int) -> tuple:
+    params = {"q": q, "p": size, "s": start, "api_key": api_key}
+    r = safe_get(url, headers=HEADERS, params=params, timeout=30)
+    if r.status_code == 429:
+        print(f"  ⚠️  [{label}] 429 速率限制，等待 5s 後重試...")
+        delay = retry_delay(r.headers.get('Retry-After'), default=5, maximum=30)
+        r.close()
+        time.sleep(delay)
+        r = safe_get(url, headers=HEADERS, params=params, timeout=30)
+    # A search without matches is answered with HTTP 404, not an empty list.
+    if r.status_code == 404 and "No data was found" in r.text:
+        r.close()
+        return [], 0
+    r.raise_for_status()
+    try:
+        data = metadata_object(r.json())
+        records = metadata_records(data, "records")
+        total = int((metadata_records(data, "result") or [{}])[0].get("total", len(records)))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ResearchError(f"{label}: unreadable response: {safe_error(error)}") from None
+    return records, total
+
+
+def _springer_records(url: str, api_key: str, label: str,
+                      query: str, count: int, year: int = None) -> tuple:
+    """Return (records, total, why the list is incomplete or '')."""
+    count = min(count, 50)
+    # year: is a premium constraint; the date range is not.
+    dates = f" datefrom:{year}-01-01 dateto:{year}-12-31" if year else ""
+    stages = _springer_stages(query)
+    ranked = len(stages) > 1
+    chosen, seen, total, failure = [], set(), 0, None
+    for stage in stages:
+        found, start = [], 1
+        while len(found) < count:
+            size = _SPRINGER_PAGE if ranked else min(count - len(found), _SPRINGER_PAGE)
+            try:
+                records, stage_total = _springer_page(url, api_key, label, stage + dates, size, start)
+            except RECOVERABLE_ERRORS as error:
+                if not (chosen or found):
+                    raise
+                failure = error
+                break
+            total = max(total, stage_total)
+            found += records
+            start += len(records)
+            if not records or start > stage_total:
+                break
+        if ranked:
+            found.sort(key=lambda record: _springer_relevance(record, query), reverse=True)
+        before = len(chosen)
+        for record in found:
+            identity = str(record.get("doi") or record.get("identifier")
+                           or json.dumps(record, sort_keys=True, default=str))
+            if identity not in seen:
+                seen.add(identity)
+                chosen.append(record)
+        loose = min(len(chosen), count) - before if ranked and stage == query else 0
+        if loose > 0:
+            print(f"  ⚠️  [{label}] {loose} 筆僅為全文字詞比對（取最新者），與查詢的關聯可能很弱")
+        if failure is not None or len(chosen) >= count:
+            break
+    incomplete = ""
+    if failure is not None:
+        incomplete = (f"{label}: 後續請求失敗，僅保留已取得的 {min(len(chosen), count)} 筆，"
+                      f"結果不完整：{safe_error(failure)}")
+        print(f"  ⚠️  {incomplete}")
+    return chosen[:count], total, incomplete
+
+
 @validate_count
 def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
     """
     使用 Springer Nature Open Access API（需 SPRINGER_OA_API_KEY）。
     只搜尋 OA 全文，可取得 HTML + PDF 直連；含摘要、DOI、作者等完整 metadata。
     """
-    q = query
-    if year:
-        q += f" year:{year}"
-    params = {
-        "q":       q,
-        "p":       min(count, 50),
-        "api_key": SPRINGER_OA_API_KEY or SPRINGER_API_KEY,
-    }
-    r = safe_get(SPRINGER_OA_URL, headers=HEADERS, params=params, timeout=30)
-    if r.status_code == 429:
-        print("  ⚠️  [OA API] 429 速率限制，等待 5s 後重試...")
-        delay = retry_delay(r.headers.get('Retry-After'), default=5, maximum=30)
-        r.close()
-        time.sleep(delay)
-        r = safe_get(SPRINGER_OA_URL, headers=HEADERS, params=params, timeout=30)
-    r.raise_for_status()
-    data    = metadata_object(r.json())
-    records = metadata_records(data, "records")
-    total   = int((metadata_records(data, "result") or [{}])[0].get("total", len(records)))
+    records, total, incomplete = _springer_records(
+        SPRINGER_OA_URL, SPRINGER_OA_API_KEY or SPRINGER_API_KEY,
+        "OA API", query, count, year)
 
     results = []
     for rec in records:
@@ -156,13 +246,7 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
         oa_type  = rec.get("openAccessType", "")
         pdf_link, html_url = _springer_links(rec)
 
-        # OA API 的 abstract 可能是 dict {"h1":"Abstract","p":"..."}
-        raw_abs = rec.get("abstract", "")
-        if isinstance(raw_abs, dict):
-            raw_abs = raw_abs.get("p", "")
-        if isinstance(raw_abs, list):
-            raw_abs = " ".join(str(x) for x in raw_abs)
-        abstract_text = re.sub(r"<[^>]+>", "", str(raw_abs)).strip()
+        abstract_text = _abstract_text(rec.get("abstract", ""))
 
         results.append({
             "title":        rec.get("title", "N/A"),
@@ -170,7 +254,7 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
             "authors_complete": bool(authors) and len(authors) == len(creators),
             "provider_record": rec,
             "journal":      rec.get("publicationName", "N/A"),
-            "year":         rec.get("publicationDate", "N/A")[:4],
+            "year":         str(rec.get("publicationDate") or "N/A")[:4],
             "doi":          doi,
             "cited_by":     0,
             "is_oa":        True,  # OA API 只回傳 OA 文章
@@ -178,9 +262,9 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
             "type":         rec.get("contentType", "N/A"),
             "abstract":     abstract_text,
             "pdf_link":     pdf_link,
-            "springer_url": html_url or (f"https://link.springer.com/article/{doi}" if doi else ""),
+            "springer_url": html_url or (f"https://link.springer.com/article/{doi_path(doi)}" if doi else ""),
         })
-    return {"total": total, "results": results}
+    return {"total": total, "results": results, "incomplete": incomplete}
 
 
 # ── Mode 2b: Springer Meta API ────────────────────────────────────────────────
@@ -191,25 +275,9 @@ def search_springer_api(query: str, count: int = 10, year: int = None) -> dict:
     使用 Springer Nature Meta API（需 SPRINGER_META_API_KEY）。
     搜尋全資料庫（OA + 非 OA），保留 metadata 與供應商提供的 PDF 直連。
     """
-    q = query
-    if year:
-        q += f" year:{year}"
-    params = {
-        "q":       q,
-        "p":       min(count, 50),
-        "api_key": SPRINGER_META_API_KEY or SPRINGER_API_KEY,
-    }
-    r = safe_get(SPRINGER_META_URL, headers=HEADERS, params=params, timeout=30)
-    if r.status_code == 429:
-        print("  ⚠️  [Meta API] 429 速率限制，等待 5s 後重試...")
-        delay = retry_delay(r.headers.get('Retry-After'), default=5, maximum=30)
-        r.close()
-        time.sleep(delay)
-        r = safe_get(SPRINGER_META_URL, headers=HEADERS, params=params, timeout=30)
-    r.raise_for_status()
-    data    = metadata_object(r.json())
-    records = metadata_records(data, "records")
-    total   = int((metadata_records(data, "result") or [{}])[0].get("total", len(records)))
+    records, total, incomplete = _springer_records(
+        SPRINGER_META_URL, SPRINGER_META_API_KEY or SPRINGER_API_KEY,
+        "Meta API", query, count, year)
 
     results = []
     for rec in records:
@@ -223,16 +291,17 @@ def search_springer_api(query: str, count: int = 10, year: int = None) -> dict:
             "authors_complete": bool(authors) and len(authors) == len(creators),
             "provider_record": rec,
             "journal":      rec.get("publicationName", "N/A"),
-            "year":         rec.get("publicationDate", "N/A")[:4],
+            "year":         str(rec.get("publicationDate") or "N/A")[:4],
             "doi":          doi,
             "cited_by":     0,
-            "is_oa":        rec.get("openaccess", "false").lower() == "true",
+            "is_oa":        str(rec.get("openaccess") or "false").lower() == "true",
             "type":         rec.get("contentType", "N/A"),
-            "abstract":     rec.get("abstract", ""),
+            "abstract":     (rec["abstract"] if isinstance(rec.get("abstract"), str)
+                             else _abstract_text(rec.get("abstract"))),
             "pdf_link":     pdf_link,
-            "springer_url": html_url or (f"https://link.springer.com/article/{doi}" if doi else ""),
+            "springer_url": html_url or (f"https://link.springer.com/article/{doi_path(doi)}" if doi else ""),
         })
-    return {"total": total, "results": results}
+    return {"total": total, "results": results, "incomplete": incomplete}
 
 
 # ── Mode 3: Scrapling（完全獨立，直接爬取 SpringerLink）─────────────────────
@@ -304,7 +373,7 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             item.css('ul.c-author-list span') or
             item.css('.authors span')
         )
-        authors_list = [selector_text(a, "").strip() for a in list(authors_els)[:5]]
+        authors_list = [selector_text(a, "").strip() for a in authors_els]
         authors = [a for a in authors_list if a]
 
         # 期刊
@@ -339,7 +408,6 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             "title":        title,
             "authors":      authors,
             "authors_complete": bool(authors) and len(authors) == len(authors_els),
-            "authors_truncated": len(authors_els) > 5,
             "journal":      journal,
             "year":         pub_year,
             "doi":          doi,
@@ -347,8 +415,8 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             "is_oa":        is_oa,
             "type":         "journal-article",
             "abstract":     abstract,
-            "pdf_link":     f"https://link.springer.com/content/pdf/{doi}.pdf" if doi else "",
-            "springer_url": f"https://link.springer.com/article/{doi}" if doi else "",
+            "pdf_link":     f"https://link.springer.com/content/pdf/{doi_path(doi)}.pdf" if doi else "",
+            "springer_url": f"https://link.springer.com/article/{doi_path(doi)}" if doi else "",
         })
 
     # 總筆數
@@ -398,8 +466,8 @@ def download_pdf_scrapling(doi: str, title: str, is_oa: bool,
     print(f"  ⬇️  [Scrapling] 下載 {oa_tag}：{title[:60]}...")
 
     candidates = [
-        ("SpringerLink PDF",    f"https://link.springer.com/content/pdf/{doi}.pdf"),
-        ("SpringerLink PDF v2", f"https://link.springer.com/article/{doi}/fulltext.pdf"),
+        ("SpringerLink PDF",    f"https://link.springer.com/content/pdf/{doi_path(doi)}.pdf"),
+        ("SpringerLink PDF v2", f"https://link.springer.com/article/{doi_path(doi)}/fulltext.pdf"),
     ]
 
     if pdf_link:
@@ -407,7 +475,7 @@ def download_pdf_scrapling(doi: str, title: str, is_oa: bool,
 
     with cf_requests.Session(impersonate="chrome") as session:
         # 先訪問文章頁面以建立合法 session（Referer + Cookie）
-        article_url = f"https://link.springer.com/article/{doi}"
+        article_url = f"https://link.springer.com/article/{doi_path(doi)}"
         try:
             warmup = safe_session_get(session, article_url, timeout=15, headers={
                 "Accept": "text/html,application/xhtml+xml",
@@ -455,7 +523,7 @@ def download_pdf_scrapling(doi: str, title: str, is_oa: bool,
 
 def get_by_doi(doi: str) -> dict | None:
     """透過 CrossRef API 查詢單篇論文詳情。"""
-    r = safe_get(f"{CROSSREF_URL}/{doi}", headers=HEADERS, timeout=15)
+    r = safe_get(f"{CROSSREF_URL}/{doi_path(doi)}", headers=HEADERS, timeout=15)
     if r.status_code == 404:
         print(f"❌ DOI 不存在：{doi}")
         return None
@@ -479,11 +547,11 @@ def print_results(data: dict):
     print(f"\n{'='*70}")
     for i, r in enumerate(results, 1):
         oa_tag = "🔓 Open Access" if r["is_oa"] else "🔒"
-        dl_tag = "📥 可直接下載" if r.get("pdf_link") else ""
+        # A PDF link, even one deposited with Crossref, does not grant access.
+        dl_tag = ("📄 有 PDF 連結" if r["is_oa"] else "📄 有 PDF 連結（需相應授權）") if r.get("pdf_link") else ""
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ", ".join(authors) if isinstance(authors, list) else authors
-        author_text = (author_text or "N/A") + (" et al." if r.get("authors_truncated") else "")
+        author_text = display_authors(authors) or "N/A"
         print(f"    作者    : {author_text}")
         print(f"    期刊    : {r['journal']}  ({r['year']})")
         print(f"    DOI     : {r['doi']}")
@@ -517,16 +585,15 @@ def download_pdf(doi: str, title: str, is_oa: bool,
     candidates = []
     if pdf_link:
         candidates.append(("CrossRef 直連", pdf_link))
-    candidates.append(("SpringerLink PDF",    f"https://link.springer.com/content/pdf/{doi}.pdf"))
-    candidates.append(("SpringerLink PDF v2", f"https://link.springer.com/article/{doi}/fulltext.pdf"))
+    candidates.append(("SpringerLink PDF",    f"https://link.springer.com/content/pdf/{doi_path(doi)}.pdf"))
+    candidates.append(("SpringerLink PDF v2", f"https://link.springer.com/article/{doi_path(doi)}/fulltext.pdf"))
 
     print(f"  ⬇️  下載：{title[:60]}...  {'🔓 OA' if is_oa else '🔒 需相應授權'}")
     for source, url in candidates:
         r = None
         try:
             r = safe_get(url, timeout=60, allow_redirects=True,
-                             headers={"User-Agent": "Mozilla/5.0",
-                                      "Referer": "https://link.springer.com/"})
+                             headers={"User-Agent": HEADERS["User-Agent"]})
             if r.status_code == 200 and (
                 "pdf" in r.headers.get("Content-Type", "").lower() or
                 r.content[:4] == b"%PDF"
@@ -616,7 +683,7 @@ def main():
         mode_label = "CrossRef"
 
     if args.doi:
-        print(f"\n🔍 [{mode_label} 模式] 查詢 DOI：{args.doi}")
+        print(f"\n🔍 查詢 DOI（CrossRef metadata；PDF 模式：{mode_label}）：{args.doi}")
         result = get_by_doi(args.doi)
         if result:
             print_results({"total": 1, "results": [result]})
@@ -664,6 +731,11 @@ def main():
                     success += 1
                 time.sleep(0.5 if args.scrapling else 0.3)
             print(f"\n✅ 下載完成：{success}/{len(data['results'])} 篇")
+
+        if data.get("incomplete"):
+            # Keep what was found, but never record the search as complete.
+            STATE.setdefault("provider_evidence", {}).setdefault("springer", {})["incomplete"] = data["incomplete"]
+            raise ResearchError(data["incomplete"])
 
     else:
         parser.error("請指定 --query 或 --doi")

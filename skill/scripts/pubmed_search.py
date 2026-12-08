@@ -35,14 +35,15 @@ PDF 下載來源（優先順序）：
 """
 
 from research_common import download_pmc_pdf, download_oa_fallback
-from research_cli import add_common_arguments, configure_common, capture_records
+from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import (selector_text, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, RetryDeferred)
 import os
 import re
 import sys
 import json
 import time
+import unicodedata
 import argparse
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -53,7 +54,7 @@ from env_loader import load_env
 
 # ─── 常數設定 ─────────────────────────────────────────────────────────────────
 
-load_env()
+load_env(strict=False)  # reported by configure_common
 NCBI_API_KEY  = os.environ.get("NCBI_API_KEY", "")
 NCBI_EMAIL    = os.environ.get("NCBI_EMAIL", "")
 
@@ -61,7 +62,6 @@ ESEARCH_URL   = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 EFETCH_URL    = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 ELINK_URL     = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi"
 PMC_PDF_URL   = "https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
-UNPAYWALL_URL = "https://api.unpaywall.org/v2/{doi}?email={email}"
 
 OUTPUT_DIR    = Path("pubmed_papers")
 
@@ -91,6 +91,8 @@ def _get(url: str, params: dict, retries: int = 3) -> requests.Response | None:
                 continue
             r.raise_for_status()
             return r
+        except RetryDeferred:
+            raise  # The shared HTTP layer already spent the retry budget.
         except RECOVERABLE_ERRORS as e:
             if attempt == retries - 1:
                 raise ResearchError("NCBI request failed: " + safe_error(e)) from None
@@ -103,6 +105,41 @@ def _el_text(el) -> str:
     if el is None:
         return ""
     return "".join(el.itertext()).strip()
+
+# Words that carry no topic of their own; NCBI ignores most of them anyway.
+_FILLER = {"and", "or", "not", "a", "an", "the", "of", "in", "on", "for", "to", "with", "by", "at",
+           "from", "as", "is", "are", "was", "were", "be", "it", "its", "this", "that", "into", "via"}
+
+
+def _words(text, topic=False) -> set:
+    """Comparable words; with topic=True only the untagged words of a query.
+
+    A tagged term such as 2020[dp], review[pt] or humans[mh] is a filter, not
+    the subject being searched for.
+    """
+    text = str(text)
+    if topic:
+        text = re.sub(r'"[^"]*"\s*\[[^\]]*\]|[^\s()"]+\[[^\]]*\]', " ", text)
+    text = unicodedata.normalize("NFKD", re.sub(r"\[[^\]]*\]", " ", text).casefold())
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return set(re.findall(r"[^\W_]+", text)) - (_FILLER if topic else set())
+
+
+def _unused_terms_change_query(query: str, unused, quoted=()) -> bool:
+    """Would NCBI's matches for the rest of the query answer a different question?
+
+    An unusable field tag drops a restriction, possibly one this tool added such
+    as the year; and when no topic word of the user's query is left, the matches
+    are for the filters alone. A dropped word among others only narrows less.
+    """
+    if not isinstance(unused, dict):
+        return True
+    if unused.get("fieldsnotfound"):
+        return True
+    phrases = unused.get("phrasesnotfound") or []
+    phrases = [*(phrases if isinstance(phrases, list) else [phrases]), *quoted]
+    return not (_words(query, topic=True) - set().union(*(_words(phrase) for phrase in phrases)))
+
 
 # ─── 搜尋（E-utilities API 模式）─────────────────────────────────────────────
 
@@ -137,9 +174,26 @@ def search_pubmed(query: str, count: int = 10,
     data  = r.json()
     if not isinstance(data, dict) or not isinstance(data.get("esearchresult"), dict):
         raise ResearchError("PubMed esearch response has no result envelope")
-    if data["esearchresult"].get("errorlist") or data["esearchresult"].get("ERROR"):
-        raise ResearchError("PubMed esearch returned provider errors")
     result = data["esearchresult"]
+    if result.get("ERROR"):
+        raise ResearchError("PubMed esearch returned provider errors")
+    # "errorlist" names query words or field tags NCBI could not use; it still
+    # answers with the matches for the rest of the query.
+    unused = result.get("errorlist")
+    unused = {key: value for key, value in unused.items() if value} if isinstance(unused, dict) else unused
+    # A quoted phrase NCBI cannot find is only a warning, yet it is dropped too.
+    warnings = result.get("warninglist")
+    quoted = warnings.get("quotedphrasesnotfound") if isinstance(warnings, dict) else None
+    quoted = [phrase for phrase in quoted if isinstance(phrase, str) and phrase] if isinstance(quoted, list) else []
+    if (unused or quoted) and _unused_terms_change_query(query, unused or {}, quoted):
+        dropped = {**(unused if isinstance(unused, dict) else {"errorlist": unused} if unused else {}),
+                   **({"quotedphrasesnotfound": quoted} if quoted else {})}
+        raise ResearchError("PubMed could not use the query terms or field filters "
+                            + safe_error(dropped) + "; its matches would not answer the query")
+    if unused:
+        print("  ⚠️  PubMed 有部分查詢詞或欄位無法使用，結果依其餘條件：" + safe_error(unused))
+        if STATE:
+            STATE.setdefault("provider_evidence", {}).setdefault("pubmed", {})["query_not_found"] = unused
     ids = result.get("idlist")
     if not isinstance(ids, list) or any(not isinstance(value, str) or not value.isdigit() for value in ids):
         raise ResearchError("PubMed esearch response requires an idlist of numeric PMID strings")
@@ -180,6 +234,56 @@ def fetch_details(pmids: list[str]) -> list[dict]:
     return results
 
 
+def _authors(author_list):
+    """Given Family names plus whether every supplied slot was usable."""
+    authors = []
+    for auth in author_list if author_list is not None else []:
+        last = _el_text(auth.find("LastName"))
+        fore = _el_text(auth.find("ForeName")) or _el_text(auth.find("Initials"))
+        coll = _el_text(auth.find("CollectiveName"))
+        if last:
+            authors.append(f"{fore} {last}".strip())
+        elif coll:
+            authors.append(coll)
+    complete = (bool(authors) and len(authors) == len(author_list)
+                and author_list.get("CompleteYN") != "N")
+    return authors, complete
+
+
+def _abstract(parent):
+    sections = []
+    for section in parent.findall("Abstract/AbstractText"):
+        text = _el_text(section)
+        label = section.get("Label") or section.get("NlmCategory")
+        if text:
+            sections.append(f"{label}: {text}" if label else text)
+    return "\n\n".join(sections)
+
+
+def _parse_book(entry):
+    """Book chapters (StatPearls, GeneReviews) use their own envelope."""
+    document = entry.find("BookDocument")
+    if document is None:
+        raise ResearchError("PubMed book record lacks BookDocument")
+    pmid = _el_text(document.find("PMID"))
+    book = _el_text(document.find("Book/BookTitle"))
+    title = _el_text(document.find("ArticleTitle")) or book
+    if not pmid.isdigit() or not title:
+        raise ResearchError("PubMed book record lacks a valid PMID or title")
+    lists = document.findall("AuthorList") + document.findall("Book/AuthorList")
+    authors, complete = _authors(next((a for a in lists if a.get("Type") != "editors"), None))
+    ids = {e.get("IdType"): _el_text(e) for e in
+           document.findall("ArticleIdList/ArticleId") + entry.findall("PubmedBookData/ArticleIdList/ArticleId")}
+    pmc_id = ids.get("pmc", "")
+    return {"pmid": pmid, "title": title, "authors": authors, "authors_complete": complete,
+            "journal": book or "N/A", "year": _el_text(document.find("Book/PubDate/Year")),
+            "doi": ids.get("doi", ""), "pmc_id": pmc_id, "abstract": _abstract(document),
+            "keywords": [], "mesh": [], "pubmed_url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+            "pmc_url": f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc_id}/" if pmc_id else "",
+            "pdf_url": PMC_PDF_URL.format(pmcid=pmc_id) if pmc_id else "",
+            "provider_record": {"xml": ET.tostring(entry, encoding="unicode")}}
+
+
 def _parse_pubmed_xml(xml_text: str) -> list[dict]:
     """解析 PubMed efetch XML，提取論文完整資訊。"""
     papers = []
@@ -190,8 +294,11 @@ def _parse_pubmed_xml(xml_text: str) -> list[dict]:
 
     if root.tag != "PubmedArticleSet" or root.find(".//ERROR") is not None:
         raise ResearchError("PubMed returned an error envelope or unknown XML root")
-    for article in root.findall(".//PubmedArticle"):
+    for article in (e for e in root.iter() if e.tag in ("PubmedArticle", "PubmedBookArticle")):
         try:
+            if article.tag == "PubmedBookArticle":
+                papers.append(_parse_book(article))
+                continue
             medline = article.find("MedlineCitation")
             if medline is None:
                 raise ResearchError("PubMed article lacks MedlineCitation")
@@ -207,27 +314,9 @@ def _parse_pubmed_xml(xml_text: str) -> list[dict]:
             if not pmid or not pmid.isdigit() or not title:
                 raise ResearchError("PubMed article lacks a valid PMID or title")
 
-            author_list = art.find("AuthorList")
-            authors = []
-            if author_list is not None:
-                for auth in author_list:
-                    last = _el_text(auth.find("LastName"))
-                    fore = _el_text(auth.find("ForeName")) or _el_text(auth.find("Initials"))
-                    coll = _el_text(auth.find("CollectiveName"))
-                    if last:
-                        authors.append(f"{fore} {last}".strip())
-                    elif coll:
-                        authors.append(coll)
-            authors_complete = (bool(authors) and len(authors) == len(author_list)
-                                and author_list.get("CompleteYN") != "N")
+            authors, authors_complete = _authors(art.find("AuthorList"))
 
-            abstract_sections = []
-            for section in art.findall("Abstract/AbstractText"):
-                text = _el_text(section)
-                label = section.get("Label") or section.get("NlmCategory")
-                if text:
-                    abstract_sections.append(f"{label}: {text}" if label else text)
-            abstract = "\n\n".join(abstract_sections)
+            abstract = _abstract(art)
 
             journal_el = art.find("Journal/Title")
             journal    = journal_el.text.strip() if journal_el is not None else "N/A"
@@ -247,13 +336,13 @@ def _parse_pubmed_xml(xml_text: str) -> list[dict]:
                     doi = id_el.text.strip() if id_el.text else ""
                     break
             if not doi:
-                for id_el in article.findall(".//ArticleId"):
+                for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
                     if id_el.attrib.get("IdType") == "doi":
                         doi = id_el.text.strip() if id_el.text else ""
                         break
 
             pmc_id = ""
-            for id_el in article.findall(".//ArticleId"):
+            for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
                 if id_el.attrib.get("IdType") == "pmc":
                     pmc_id = id_el.text.strip() if id_el.text else ""
                     break
@@ -302,13 +391,21 @@ def get_pmc_id(pmid: str) -> str:
         "retmode": "json",
     })
     r = _get(ELINK_URL, params)
-    if not r:
-        return ""
     try:
-        ids = r.json()["linksets"][0]["linksetdbs"][0]["links"]
-        return f"PMC{ids[0]}" if ids else ""
-    except (KeyError, IndexError):
-        return ""
+        data = r.json()
+        # NCBI reports a broken link service inside an HTTP 200 reply.
+        if data.get("ERROR"):
+            raise ResearchError("NCBI link service reported an error")
+        linkset = data["linksets"][0]
+        if linkset.get("ERROR"):
+            raise ResearchError("NCBI link service reported an error")
+        for links in linkset.get("linksetdbs", []):
+            # Other link names list citing or referenced articles, not this one.
+            if links.get("linkname") == "pubmed_pmc" and links["links"]:
+                return f"PMC{links['links'][0]}"
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        raise ResearchError("NCBI link lookup returned an unreadable reply") from None
+    return ""
 
 # ─── Scrapling 模式（以官方 metadata 補齊）───────────────────────────────────────────────
 
@@ -390,10 +487,8 @@ def search_scrapling(query: str, count: int = 10,
         author_els = item.css("span.authors-list-item")
         if author_els:
             authors_list = [selector_text(a, "").strip()
-                            for a in list(author_els)[:6] if selector_text(a, "").strip()]
+                            for a in author_els if selector_text(a, "").strip()]
             authors = ", ".join(authors_list)
-            if len(author_els) > 6:
-                authors += " et al."
         else:
             authors_el = item.css(".docsum-authors") or item.css(".authors")
             authors    = selector_text(authors_el, "").strip() if authors_el else "N/A"
@@ -465,25 +560,6 @@ def search_scrapling(query: str, count: int = 10,
 
 # ─── PDF 下載 ─────────────────────────────────────────────────────────────────
 
-def _get_unpaywall_pdf(doi: str) -> str:
-    """查詢 Unpaywall API，回傳最佳 OA PDF URL（無則回傳空字串）。"""
-    try:
-        url = UNPAYWALL_URL.format(
-            doi=urllib.parse.quote(doi, safe=""), email=NCBI_EMAIL
-        )
-        r = safe_get(url, timeout=10)
-        if r.status_code != 200:
-            return ""
-        data = r.json()
-        require_doi(doi, data.get("doi"))
-        if not data.get("is_oa"):
-            return ""
-        best = data.get("best_oa_location") or {}
-        return best.get("url_for_pdf", "") or ""
-    except RECOVERABLE_ERRORS:
-        return ""
-
-
 def _safe_filename(title: str, pmid: str = "") -> str:
     prefix = f"PMID{pmid}_" if pmid else ""
     safe   = "".join(c if c.isalnum() or c in " -_()" else "_" for c in title)[:70]
@@ -522,51 +598,11 @@ def download_pdf(paper: dict, output_dir: Path) -> bool:
     return False
 
 
-def _fetch_pdf(url: str, filepath: Path, referer: str = "", expected_doi: str = "") -> bool:
-    """
-    通用 PDF 下載；PMC URL 使用 NLM Cloud 與 expected_doi 核對。
-    """
-    match = re.search(r"\bPMC\d+\b", url)
-    if match and urllib.parse.urlsplit(url).hostname in {"pmc.ncbi.nlm.nih.gov", "www.ncbi.nlm.nih.gov"}:
-        return download_pmc_pdf(match.group(), filepath, expected_doi=expected_doi)
-    try:
-        h = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-            "Accept":     "application/pdf,*/*;q=0.9",
-        }
-        if referer:
-            h["Referer"] = referer
-
-        r = safe_get(url, headers=h, timeout=60, allow_redirects=True)
-        if r.status_code != 200:
-            return False
-
-        # 偵測 PoW 挑戰頁（"Preparing to download..." / reCAPTCHA）
-        if b"%PDF" != r.content[:4]:
-            snippet = r.content[:512].decode("utf-8", errors="ignore")
-            if "POW_CHALLENGE" in snippet or "Preparing to download" in snippet:
-                print(f"    ⚠️  偵測到挑戰頁，無法驗證 PDF")
-                return False
-            return False
-
-        save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity="doi:" + normalize_doi(expected_doi) if expected_doi else url)
-        size_kb = filepath.stat().st_size / 1024
-        print(f"    ✅ 儲存成功（{size_kb:.1f} KB）：{filepath.name}")
-        return True
-    except RECOVERABLE_ERRORS as e:
-        print(f"    ❌ 下載失敗：{safe_error(e)}")
-        return False
-
-
 @checked_download
 def download_pdf_scrapling(paper: dict, output_dir: Path) -> bool:
     """PMC downloads use the official Cloud service in either mode."""
     return download_pdf(paper, output_dir)
 
-
-def _fetch_pdf_scrapling(url: str, filepath: Path, referer: str = "", expected_doi: str = "") -> bool:
-    """Use the current public transport and PMC Cloud service."""
-    return _fetch_pdf(url, filepath, referer, expected_doi=expected_doi)
 
 # ─── 輸出 ─────────────────────────────────────────────────────────────────────
 
@@ -657,6 +693,11 @@ def main():
     args = parser.parse_args()
     configure_common(args, globals())
     validate_cli(parser, args, "pubmed_search")
+    if args.year is not None:
+        years = re.fullmatch(r"\s*([0-9]{4})(?:\s*-\s*([0-9]{4}))?\s*", args.year)
+        if not years or (years[2] and years[2] < years[1]):
+            parser.error("--year must be a year such as 2024 or a range such as 2022-2024")
+        args.year = years[1] + ("-" + years[2] if years[2] else "")
 
     mode_label = "[Scrapling 模式]" if args.scrapling else (
         f"[E-utilities {'+ API Key ' if NCBI_API_KEY else ''}模式]"
@@ -673,7 +714,11 @@ def main():
             return
         # 若沒有 PMC ID，嘗試 elink 查詢
         if not paper.get("pmc_id"):
-            paper["pmc_id"] = get_pmc_id(args.pmid)
+            try:
+                paper["pmc_id"] = get_pmc_id(args.pmid)
+            except ResearchError as error:
+                STATE.setdefault('provider_evidence', {}).setdefault('pubmed', {})['pmc_link_lookup'] = 'failed'
+                print("⚠️  PMC 連結查詢失敗，無法確認是否有全文：" + safe_error(error))
             if paper["pmc_id"]:
                 paper["pmc_url"] = f"https://pmc.ncbi.nlm.nih.gov/articles/{paper['pmc_id']}/"
                 paper["pdf_url"] = PMC_PDF_URL.format(pmcid=paper["pmc_id"])

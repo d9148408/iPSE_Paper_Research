@@ -16,6 +16,7 @@ ArXiv 論文搜尋與下載工具
 """
 
 from research_cli import add_common_arguments, configure_common, capture_records
+from research_records import display_authors
 from research_common import selector_text
 from research_common import (validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
@@ -88,7 +89,7 @@ def search_arxiv_api(query: str, count: int = 10, category: str = None,
 
         authors_raw = [a.findtext("atom:name", "", ns)
                        for a in e.findall("atom:author", ns)]
-        authors = [name.strip() for name in authors_raw[:5] if name and name.strip()]
+        authors = [name.strip() for name in authors_raw if name and name.strip()]
 
         cats = [c.get("term", "") for c in e.findall("atom:category", ns)]
 
@@ -177,7 +178,7 @@ def search_scrapling(query: str, count: int = 10, category: str = None,
         author_links = authors_el.css('a') if authors_el else []
         if author_links:
             authors_raw = [selector_text([a]).strip() for a in author_links]
-            authors = [name for name in authors_raw[:5] if name]
+            authors = [name for name in authors_raw if name]
             authors_complete = bool(authors) and len(authors) == len(authors_raw)
         else:
             authors = re.sub(r'\s+', ' ', " ".join(
@@ -253,7 +254,7 @@ def get_by_arxiv_id(arxiv_id: str) -> dict | None:
     pub_str  = e.findtext("atom:published", "", ns) or ""
     authors_raw = [a.findtext("atom:name", "", ns)
                    for a in e.findall("atom:author", ns)]
-    authors = [name.strip() for name in authors_raw[:5] if name and name.strip()]
+    authors = [name.strip() for name in authors_raw if name and name.strip()]
     cats = [c.get("term", "") for c in e.findall("atom:category", ns)]
     doi_el = e.find("arxiv:doi", ns)
 
@@ -282,9 +283,7 @@ def print_results(data: dict):
         cats = ", ".join(r.get("categories", [])[:3]) if r.get("categories") else ""
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ", ".join(authors) if isinstance(authors, list) else authors
-        if author_text and r.get('authors_complete') is False:
-            author_text += " et al."
+        author_text = display_authors(authors, r.get('authors_complete') is False)
         print(f"    作者     : {author_text}")
         print(f"    ArXiv ID : {r['arxiv_id']}  ({r['year']})")
         if cats:

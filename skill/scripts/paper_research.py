@@ -1,5 +1,7 @@
 """Sequential multi-source research, DOI batches, verified resume, and exports."""
 import argparse
+import contextlib
+import copy
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -11,30 +13,43 @@ import uuid
 from urllib.parse import urlsplit
 
 from research_identifiers import normalize_doi
-from research_cli import explicit_options
+from research_cli import explicit_options, tolerate_console_encoding
 from research_records import merge_records, export_records
 from s2_fallback import add_arguments, validate_fallback
 from process_runner import run_tree
 from research_capabilities import SOURCES, DOI_SOURCES, PROVIDERS
 from batch_state import InvalidBatch, validate_saved_batch, validate_result
 
+# A week; Windows rejects waits longer than about 49 days.
+MAX_JOB_TIMEOUT = 7 * 24 * 3600
+
+
 def reusable(job, download):
-    from research_common import cached_pdf
+    from research_common import _cached_pdf_record
     result = job.get('result') or {}
     if job.get('status') != 'ok' or result.get('exit_code') != 0:
         return False
     if not download:
         return isinstance(result.get('records'), list)
+
+    def current(artifact):
+        # Only a check: nothing is written. A saved result that earlier
+        # validation rules decided is not reused; the job runs again instead.
+        record = _cached_pdf_record(Path(artifact['artifact']))
+        return (record is not None and not record.get('_judged_again')
+                and record['validation'].get('identity_status')
+                == (artifact.get('validation') or {}).get('identity_status'))
+
     downloads = result.get('downloads') or []
     return bool(downloads) and all(d.get('success') and d.get('artifacts') and
-        all(cached_pdf(Path(a['artifact'])) for a in d['artifacts']) for d in downloads)
+        all(current(a) for a in d['artifacts']) for d in downloads)
 
 
 def write_manifest(path, report):
-    from research_common import _atomic_write, safe_error
+    from research_common import _atomic_write, safe_data
     report['updated_at'] = datetime.now(timezone.utc).isoformat()
     report['records'] = merge_records([record for job in report['jobs'] for record in (job.get('result') or {}).get('records', [])])
-    _atomic_write(path, safe_error(json.dumps(report, ensure_ascii=False, indent=2)).encode())
+    _atomic_write(path, json.dumps(safe_data(report), ensure_ascii=False, indent=2).encode())
 
 
 def future_deferral(result):
@@ -144,6 +159,43 @@ def share_cooldowns(blocked_sources, fallback_cooldowns):
             blocked_sources[source] = {'message': 'Source deferred by provider rate limit', 'retry_at': deadline}
 
 
+def keep_earlier(previous, result):
+    """A retry that fails must not erase what an earlier attempt retrieved."""
+    if not previous:
+        return result
+
+    def s2_status(value):
+        return ((value.get('provider_evidence') or {}).get('s2') or {}).get('status')
+
+    if result.get('exit_code') == 0:
+        # Rows from an alternate source do not complete a job whose S2 search
+        # stopped part-way, e.g. when this attempt waited out an S2 deadline.
+        if s2_status(previous) != 'incomplete' or s2_status(result) == 'ok':
+            return result
+        result = {**result, 'exit_code': 2, 'error': {
+            'type': 'IncompleteSource', 'message': 'S2 results remain incomplete; earlier S2 rows are kept'}}
+    old, new = previous.get('records') or [], result.get('records') or []
+    if old:
+        merged = merge_records(copy.deepcopy(new + old))
+        if len(merged) > len(new):
+            result = {**result, 'records': merged, 'records_from_earlier_attempt': True}
+
+    def article(row):
+        return row.get('requested_id'), row.get('title')
+
+    new = result.get('downloads') or []
+    done = {article(row) for row in new if row.get('success')}
+    kept = [row for row in previous.get('downloads') or []
+            if row.get('success') and article(row) not in done
+            # A file deleted since then is not an earlier success any more.
+            and all(Path(item['artifact']).is_file() for item in row.get('artifacts') or [])]
+    if kept:
+        saved = {article(row) for row in kept}
+        result = {**result, 'downloads': kept + [row for row in new if article(row) not in saved],
+                  'downloads_from_earlier_attempt': True}
+    return result
+
+
 def next_evidence(job, request, output):
     """Preserve uncheckpointed child evidence and reserve the next unused name.
 
@@ -156,7 +208,7 @@ def next_evidence(job, request, output):
         try:
             partial = json.loads(evidence.read_text(encoding='utf-8'))
             validate_result(partial)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: absurdly nested JSON
             partial = {}
         job.setdefault('history', []).append({'manifest': str(evidence), 'exit_code': 2,
             'status': 'interrupted', 'observed_exit_code': partial.get('exit_code')})
@@ -180,7 +232,7 @@ def next_evidence(job, request, output):
             pe = dict(result.get('provider_evidence') or {})
             pe['fallback_attempts'] = [{'source': s, 'retry_at': t} for s, t in fallback.items()]
             result['provider_evidence'] = pe
-        job.update(status='failed', result=result)
+        job.update(status='failed', result=keep_earlier(previous, result))
         attempt += 1
         evidence = evidence.with_name(f"{job['id']}-{attempt}.json")
     return evidence
@@ -192,7 +244,7 @@ def execute_job(job, request, output, timeout):
     command = [sys.executable, '-X', 'utf8', str(Path(__file__).with_name(SOURCES[job['source']] + '.py')),
                '--output-dir', str(output / job['source']), '--manifest', str(evidence),
                '--version-policy', request['version_policy'], '--max-pdf-mb', str(request['max_pdf_mb'])]
-    command += ['--doi', job['value']] if job['mode'] == 'doi' else ['-q', job['value'], '-n', str(request['count'])]
+    command += ['--doi', job['value']] if job['mode'] == 'doi' else ['--query=' + job['value'], '-n', str(request['count'])]
     command += job.get('extra_arguments', [])
     if job['source'] == 's2':
         if request.get('s2_anonymous'):
@@ -212,12 +264,19 @@ def execute_job(job, request, output, timeout):
     origins = inherited_origin_cooldowns()
     collect_origin_cooldowns({'origin_cooldowns': job.get('origin_cooldowns', {})}, origins)
     child_env = dict(os.environ, IPSE_ORIGIN_COOLDOWNS=json.dumps(origins))
+    # One job that cannot start, or whose child leaves unusable evidence, fails
+    # alone: the batch goes on, and a resume retries it like any other failure.
     try:
         completed = run_tree(command, timeout=timeout, env=child_env)
         log = safe_error(completed.stdout + '\n' + completed.stderr)
-        _atomic_write(evidence.with_suffix('.log'), log.encode('utf-8'))
+        # The log is for inspection; failing to keep it must not discard the result.
+        with contextlib.suppress(OSError):
+            _atomic_write(evidence.with_suffix('.log'), log.encode('utf-8'))
         if evidence.exists():
-            result = json.loads(evidence.read_text(encoding='utf-8'))
+            # Validated now, as a resume would, so that a saved batch stays resumable.
+            result = validate_result(json.loads(evidence.read_text(encoding='utf-8')))
+            if type(result.get('exit_code')) is not int:
+                raise InvalidBatch('Invalid batch manifest: job.result.exit_code is missing')
         else:
             result = {'exit_code': completed.returncode or 2, 'records': [], 'downloads': [],
                       'error': {'message': 'Child produced no run manifest; inspect log'}}
@@ -226,22 +285,28 @@ def execute_job(job, request, output, timeout):
     except subprocess.TimeoutExpired as error:
         def text(value):
             return value.decode('utf-8', errors='replace') if isinstance(value, bytes) else value or ''
-        _atomic_write(evidence.with_suffix('.log'), safe_error(text(error.stdout) + '\n' + text(error.stderr)).encode('utf-8'))
+        with contextlib.suppress(OSError):
+            _atomic_write(evidence.with_suffix('.log'), safe_error(text(error.stdout) + '\n' + text(error.stderr)).encode('utf-8'))
         # Preserve already-written evidence without treating an incomplete job as
         # successful. The child file remains intact for inspection and retries.
         try:
-            partial = json.loads(evidence.read_text(encoding='utf-8')) if evidence.exists() else {}
-        except (ValueError, OSError):
-            partial = {}
-        if not isinstance(partial, dict):
+            partial = validate_result(json.loads(evidence.read_text(encoding='utf-8'))) if evidence.exists() else {}
+        except (ValueError, OSError, RecursionError):
             partial = {}
         result = {**partial, 'exit_code': 2, 'status': 'timeout',
                   'records': partial.get('records', []), 'downloads': partial.get('downloads', []),
                   'error': {'type': 'TimeoutExpired', 'message': 'Job exceeded time budget; process tree stopped',
                             'timeout_seconds': timeout, 'partial_evidence_preserved': bool(partial)}}
+    except (OSError, ValueError, RecursionError) as error:
+        # ValueError covers unreadable JSON and InvalidBatch.
+        result = {'exit_code': 2, 'records': [], 'downloads': [],
+                  'error': {'type': type(error).__name__,
+                            'message': 'Job could not run, or its run manifest is unreadable or invalid (see '
+                                       + evidence.name + '): ' + safe_error(error)}}
     job.setdefault('history', []).append({'manifest': str(evidence), 'exit_code': result['exit_code']})
-    job['result'] = result
-    job['status'] = 'ok' if result['exit_code'] == 0 else 'failed'
+    job['result'] = keep_earlier(job.get('result'), result)
+    # keep_earlier can turn a child's exit 0 into a failure (S2 still incomplete).
+    job['status'] = 'ok' if job['result']['exit_code'] == 0 else 'failed'
 
 
 def _parse_arguments(argv=None):
@@ -275,15 +340,55 @@ def main(argv=None):
     return _run_request(*_parse_arguments(argv))
 
 
+@contextlib.contextmanager
+def batch_lock(manifest):
+    """Hold <manifest>.lock for the whole run: one process per batch manifest.
+
+    Two runs of one batch would both execute every job and overwrite each
+    other's evidence. The OS releases the lock if the process dies.
+    """
+    path = manifest.with_name(manifest.name + '.lock')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as handle:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b'0')
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError('Another process is running this batch: ' + manifest.name) from None
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def _run_request(parser, args, explicit):
+    with contextlib.ExitStack() as stack:
+        return _run_locked(parser, args, explicit, stack)
+
+
+def _run_locked(parser, args, explicit, stack):
     if args.capabilities:
         if args.query or args.doi or args.doi_list or args.resume or args.plan:
             parser.error('--capabilities is an inventory command; omit lookup/resume/plan')
         from research_capabilities import capabilities
         print(json.dumps(capabilities(),ensure_ascii=False,indent=2))
         return 0
-    if args.count < 1 or args.job_timeout < 1 or not 1 <= args.max_pdf_mb <= 512:
-        parser.error('Counts/timeouts must be positive; max-pdf-mb must be 1..512')
+    if args.count < 1 or not 1 <= args.job_timeout <= MAX_JOB_TIMEOUT or not 1 <= args.max_pdf_mb <= 512:
+        parser.error(f'Counts must be positive; --job-timeout must be 1..{MAX_JOB_TIMEOUT} seconds; '
+                     'max-pdf-mb must be 1..512')
     if args.retry_failed and not args.resume:
         parser.error('--retry-failed requires --resume')
     if args.resume:
@@ -292,8 +397,16 @@ def _run_request(parser, args, explicit):
         if args.query or args.doi or args.doi_list or args.source or args.download or args.manifest:
             parser.error('--resume uses the saved request; omit new lookup/source/download/manifest arguments')
         manifest = Path(args.resume).resolve()
+        # A mistyped path must not leave folders or a lock file behind.
+        if not args.plan and manifest.is_file():
+            stack.enter_context(batch_lock(manifest))
         report = validate_saved_batch(json.loads(manifest.read_text(encoding='utf-8')), SOURCES)
         request = report['request']
+        for format, saved in (request.get('export_paths') or {}).items():
+            # A manifest is data: it may not direct writes to arbitrary files.
+            target, suffix = Path(saved).resolve(), '.bib' if format == 'bibtex' else '.' + format
+            if target.parent != manifest.parent or target.suffix.lower() != suffix or target == manifest:
+                raise InvalidBatch(f'Invalid batch manifest: request.export_paths must name {suffix} files beside the manifest')
         output = Path(report['output_dir'])
         if args.output_dir and Path(args.output_dir).resolve() != output:
             parser.error('Resume must use the original output directory')
@@ -337,6 +450,11 @@ def _run_request(parser, args, explicit):
         manifest = Path(args.manifest).resolve() if args.manifest else output / ('batch-' + run_id + '.json')
         if manifest.exists() and not args.plan:
             parser.error('Manifest exists; use --resume or choose another path')
+        if not args.plan:
+            stack.enter_context(batch_lock(manifest))
+            # Another run may have created it before this one took the lock.
+            if manifest.exists():
+                parser.error('Manifest exists; use --resume or choose another path')
         request = {'run_id': run_id, 'download': args.download, 'count': args.count, 'version_policy': args.version_policy, 'max_pdf_mb': args.max_pdf_mb}
         request.update(s2_anonymous=args.s2_anonymous, s2_max_attempts=args.s2_max_attempts,
                        s2_retry_budget=args.s2_retry_budget, s2_fallback_sources=list(dict.fromkeys(args.s2_fallback_sources)))
@@ -383,8 +501,9 @@ def _run_request(parser, args, explicit):
             blocked = None
         can_fallback = job['source'] == 's2' and request.get('s2_fallback_sources')
         if blocked and not can_fallback:
-            job.update(status='failed', result={'exit_code': 2, 'records': [], 'downloads': [],
-                       'error': blocked_sources[job['source']]})
+            job.update(status='failed', result=keep_earlier(job.get('result'), {
+                       'exit_code': 2, 'records': [], 'downloads': [],
+                       'error': blocked_sources[job['source']]}))
         else:
             job['origin_cooldowns'] = dict(origin_cooldowns)
             if job['source'] == 's2':
@@ -408,6 +527,7 @@ def _run_request(parser, args, explicit):
 
 
 def cli(argv=None):
+    tolerate_console_encoding()
     # Use argparse's resolved mode for both loading and error handling. Accepted
     # abbreviations must keep offline inspection independent of config/deps.
     parser, args, explicit = _parse_arguments(argv)

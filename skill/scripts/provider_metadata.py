@@ -1,5 +1,129 @@
 """Item-level metadata boundaries; imports neither configuration nor transports."""
+from html import escape
+from html.parser import HTMLParser
 import re
+
+
+class _MetadataText(HTMLParser):
+    """Extract actual HTML/JATS text without treating '< y >' as a tag."""
+    inline_tags = {'i', 'b', 'em', 'strong', 'u', 's', 'sub', 'sup', 'span', 'a',
+                   'small', 'big', 'del', 'ins', 'tt', 'q', 'cite', 'code',
+                   'italic', 'bold', 'sc', 'scp', 'underline', 'monospace', 'roman',
+                   'styled-content', 'inline-formula', 'tex-math', 'math', 'mi',
+                   'mn', 'mo', 'mrow', 'msub', 'msup', 'msubsup', 'mfrac',
+                   'mtext', 'semantics', 'annotation'}
+    block_tags = {'p', 'div', 'br', 'sec', 'title'}
+    # A formula's TeX source repeats the MathML it annotates.
+    hidden_tags = {'annotation', 'annotation-xml'}
+    def __init__(self, closed):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.closed = closed
+        self.skip = 0  # depth inside text that would repeat what is shown
+        self.alternatives = []  # per <alternatives>: one rendering already kept
+        self.title_start = None
+
+    def set_cdata_mode(self, *args, **kwargs):
+        # A title naming <script> or <title> is text: keep decoding what follows.
+        pass
+
+    def _markup(self, tag):
+        # Only a tag that is closed somewhere can end a skipped region.
+        return tag in self.closed
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+    def handle_starttag(self, tag, attrs):
+        # Block boundaries need whitespace; inline tags (sub/sup/italic and
+        # MathML tokens) must not split a scientific symbol or word.
+        name = tag.split(':')[-1]
+        if self._markup(tag):
+            if self.skip or name in self.hidden_tags:
+                self.skip += 1
+                return
+            # JATS <alternatives> holds one formula in several forms: keep one.
+            if name in ('math', 'tex-math') and self.alternatives:
+                if self.alternatives[-1]:
+                    self.skip += 1
+                    return
+                self.alternatives[-1] = True
+            if name == 'alternatives':
+                self.alternatives.append(False)
+            if name == 'title':
+                self.title_start = len(self.parts)
+        prefixed = tag.startswith(('jats:', 'mml:'))
+        # "n<p and q>0" has bare words for attributes, and an expectation value
+        # written "<q>" never closes: neither is markup.
+        if not prefixed and tag != 'br' and tag not in self.closed and (
+                name in self.inline_tags or any(value is None for _, value in attrs)):
+            self.parts.append(self.get_starttag_text())
+        elif name in self.block_tags:
+            self.parts.append(' ')
+        elif name not in self.inline_tags and not prefixed:
+            self.parts.append(self.get_starttag_text())
+
+    def handle_startendtag(self, tag, attrs):
+        name = tag.split(':')[-1]
+        if self.skip:
+            return
+        if name in self.block_tags:
+            self.parts.append(' ')
+        elif name not in self.inline_tags and not tag.startswith(('jats:', 'mml:')):
+            self.parts.append(self.get_starttag_text())
+
+    def handle_endtag(self, tag):
+        name = tag.split(':')[-1]
+        if self._markup(tag):
+            if self.skip:
+                self.skip -= 1
+                return
+            if name == 'alternatives' and self.alternatives:
+                self.alternatives.pop()
+            # A JATS abstract opens with the heading "Abstract": not its text.
+            if name == 'title' and self.title_start is not None:
+                if re.fullmatch(r'\s*(?:abstract|summary)\s*[:.]?\s*', ''.join(self.parts[self.title_start:]), re.I):
+                    del self.parts[self.title_start:]
+                self.title_start = None
+        if name in self.block_tags:
+            self.parts.append(' ')
+        elif name not in self.inline_tags and not tag.startswith(('jats:', 'mml:')):
+            self.parts.append('</' + tag + '>')
+
+
+def _unwrap_declarations(value):
+    """Drop comments and keep the text of CDATA sections, in one pass."""
+    parts, done, unterminated = [], 0, set()
+    for opening in re.finditer(r'<!--|<!\[CDATA\[', value):
+        if opening.start() < done or opening[0] in unterminated:
+            continue
+        closing = '-->' if opening[0] == '<!--' else ']]>'
+        end = value.find(closing, opening.end())
+        if end < 0:
+            unterminated.add(opening[0])
+            continue
+        parts.append(value[done:opening.start()])
+        if closing == ']]>':
+            parts.append(escape(value[opening.end():end], quote=False))
+        done = end + len(closing)
+    return ''.join(parts) + value[done:]
+
+
+def plain_text(value):
+    # Before '<' inside a comment or CDATA section can be escaped.
+    value = _unwrap_declarations(value)
+    parser = _MetadataText({tag.lower() for tag in re.findall(r'</([^\s<>]+)\s*>', value)})
+    parser.feed(re.sub(r'<(?![^<>]*>)', '&lt;', value))
+    parser.close()
+    return ' '.join(''.join(parser.parts).split())
+
+
+def abstract_text(value):
+    """Abstract text: JATS/MathML handled as in titles, then any remaining
+    element tags (<xref>, <ext-link>, <p>) removed. "p<0.05" is kept."""
+    text = plain_text(value)
+    return ' '.join(re.sub(r'</?[A-Za-z][\w:.\-]*(?:\s[^<>]*)?/?>', ' ', text).split())
 
 
 def items(payload, *path):
@@ -37,15 +161,15 @@ def title(item, key='title', array=False):
     return value
 
 
-def names(raw, key='name', limit=None):
-    """Keep named slots and mark every dropped slot or source cap incomplete."""
+def names(raw, key='name'):
+    """Keep every named slot and mark any dropped slot incomplete."""
     from research_common import ResearchError
     if raw is None:
         raw = []
     if not isinstance(raw, list):
         raise ResearchError('Invalid metadata author list')
     parsed = []
-    for author in raw if limit is None else raw[:limit]:
+    for author in raw:
         if not isinstance(author, dict):
             continue
         name = author.get(key)
@@ -56,7 +180,7 @@ def names(raw, key='name', limit=None):
                                 if isinstance(value, str) and value.strip())
         if isinstance(name, str) and name.strip() and name.strip() not in {'N/A', 'None'}:
             parsed.append(name.strip())
-    return parsed, bool(parsed) and len(parsed) == len(raw), limit is not None and len(raw) > limit
+    return parsed, bool(parsed) and len(parsed) == len(raw)
 
 
 def objects(item, key):
@@ -102,9 +226,11 @@ def parse_items(raw, parser, source, previous=()):
 
 def crossref_record(item, source, article_url):
     """Publisher Crossref parser, with typed optional fields and original evidence."""
-    from research_common import ResearchError
-    record_title = title(item, array=True)
-    authors, complete, truncated = names(item.get('author'), key='crossref', limit=5)
+    from research_common import ResearchError, doi_path
+    record_title = plain_text(title(item, array=True))
+    if not record_title:
+        raise ResearchError('Article metadata has no usable title')
+    authors, complete = names(item.get('author'), key='crossref')
     pub = field(item, 'published', dict, {}) or field(item, 'published-print', dict, {})
     parts = field(pub, 'date-parts', list, [])
     if any(not isinstance(part, list) for part in parts):
@@ -122,10 +248,10 @@ def crossref_record(item, source, article_url):
                      if field(link, 'content-type', str, '') == 'application/pdf'), '')
     doi = field(item, 'DOI', str, '').strip()
     return {'title': record_title, 'authors': authors, 'authors_complete': complete,
-            'authors_truncated': truncated, 'journal': journals[0] if journals else 'N/A',
+            'journal': plain_text(journals[0]) if journals else 'N/A',
             'year': str(year) if year is not None else 'N/A', 'doi': doi,
             'cited_by': field(item, 'is-referenced-by-count', (int, float), 0),
             'is_oa': is_oa, 'type': field(item, 'type', str, 'N/A'),
-            'abstract': re.sub(r'<[^>]+>', '', field(item, 'abstract', str, '')).strip(),
-            'pdf_link': pdf_link, source + '_url': article_url.format(doi=doi) if doi else '',
+            'abstract': abstract_text(field(item, 'abstract', str, '')),
+            'pdf_link': pdf_link, source + '_url': article_url.format(doi=doi_path(doi)) if doi else '',
             'provider_record': item}

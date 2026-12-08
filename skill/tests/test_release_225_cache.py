@@ -378,16 +378,22 @@ class Cache225(unittest.TestCase):
                 self.assertIn(title,filename.read_text(encoding='utf-8'))
         self.assertEqual(len(list(self.output.glob('*.pdf'))),1)
 
-    def test_true_cli_bad_legacy_evidence_forces_fetch_preserving_history(self):
+    def test_true_cli_legacy_evidence_is_judged_again_without_fetch(self):
+        # 2.2.8: evidence of an earlier revision no longer forces a new download
+        # (which a 403 here would refuse); the unchanged PDF is judged again.
         first,one,_=self.cli();self.assertEqual(first.returncode,0)
         pdf=Path(one['downloads'][0]['artifacts'][0]['artifact']);side=pdf.with_suffix('.pdf.json')
         record=json.loads(side.read_text());record['validation_version']='article-evidence-v4'
-        side.write_text(json.dumps(record),encoding='utf-8');before=(pdf.read_bytes(),side.read_bytes())
+        side.write_text(json.dumps(record),encoding='utf-8');before=pdf.read_bytes()
         result,run,ledger=self.cli(CORRECTED,403)
-        self.assertEqual(result.returncode,3,result.stdout+result.stderr)
-        self.assertTrue(any('pdf.fixture.invalid' in row['url'] for row in ledger))
-        self.assertFalse(run['downloads'][0]['success'])
-        self.assertEqual(before,(pdf.read_bytes(),side.read_bytes()))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertFalse(any('pdf.fixture.invalid' in row['url'] for row in ledger))
+        self.assertTrue(run['downloads'][0]['success'])
+        self.assertTrue(run['downloads'][0]['artifacts'][0]['cache_hit'])
+        self.assertEqual(before,pdf.read_bytes())
+        stored=json.loads(side.read_text(encoding='utf-8'))
+        self.assertEqual(stored['earlier_validation_version'],'article-evidence-v4')
+        self.assertNotEqual(stored['validation_version'],'article-evidence-v4')
 
     def test_valid_current_filename_wins_over_older_names(self):
         self.assertEqual(self.direct('current_priority'),{'chosen_current':True,'unchanged':True})
@@ -400,11 +406,18 @@ class Cache225(unittest.TestCase):
     def test_invalid_sidecars_fail_without_historical_mutation(self):
         for change in ('revision','identity','requested_id','artifact','sha','expected','json'):
             with self.subTest(change=change):
-                result=self.direct('malformed',change=change)
-                self.assertTrue(result['miss']);self.assertTrue(result['unchanged'])
-                if change!='sha':self.assertEqual(result['worker_calls'],0)
-                # Every direct invocation starts with the same names but must seed fresh bytes.
-                for p in (self.root/'direct').iterdir():p.unlink()
+                try:
+                    result=self.direct('malformed',change=change)
+                    if change=='revision':
+                        # 2.2.8: an earlier revision is judged again, never trusted; a check writes nothing.
+                        self.assertFalse(result['miss']);self.assertTrue(result['unchanged'])
+                        self.assertGreater(result['worker_calls'],0)
+                        continue
+                    self.assertTrue(result['miss']);self.assertTrue(result['unchanged'])
+                    if change!='sha':self.assertEqual(result['worker_calls'],0)
+                finally:
+                    # Every direct invocation starts with the same names but must seed fresh bytes.
+                    for p in (self.root/'direct').iterdir():p.unlink()
     def test_current_metadata_conflict_cannot_select_historical_success(self):
         self.assertEqual(self.direct('current_metadata_conflict'),{'miss':True,'unchanged':True})
     def test_equal_title_different_doi_stays_separate(self):

@@ -31,12 +31,13 @@ SerpAPI Key 申請與方案：https://serpapi.com/
   - Google Scholar 本身不提供直接 PDF 連結，下載成功率較其他腳本低。
 """
 
+from research_records import display_authors
 from research_common import download_exact_arxiv_match
 from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, objects
-from research_cli import add_common_arguments, configure_common, capture_records
+from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import selector_text
-from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+from research_common import (page_error_types, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, RetryDeferred)
 import os
 import re
 import json
@@ -49,7 +50,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 SERPAPI_KEY = os.environ.get("SERPAPI_KEY", "")
 OUTPUT_DIR  = Path("gscholar_papers")
 
@@ -73,6 +74,31 @@ def _mode_label() -> str:
 
 # ── Mode 1: scholarly ─────────────────────────────────────────────────────────
 
+def _require_result_page(search_iter, results, count, query):
+    """scholarly reads a verification page as an empty one; require evidence.
+
+    Return why rows already collected are incomplete, or '' if nothing is wrong.
+    """
+    rows = getattr(search_iter, '_rows', None)
+    if len(results) >= count or (results and (rows is None or rows)):
+        return ''
+    soup = getattr(search_iter, '_soup', None)
+    text = soup.get_text(' ').casefold() if soup is not None else ''
+    if 'did not match any' in text:
+        return ''
+    if results:
+        incomplete = (f"Google Scholar 後續頁面沒有結果（可能是驗證頁），"
+                      f"僅保留已取得的 {len(results)} 筆，結果可能不完整")
+        print(f"  ⚠️  {incomplete}")
+        return incomplete
+    else:
+        raise ResearchError(
+            'Google Scholar returned a page without results or a zero-result notice, '
+            'possibly a verification page, which this tool does not try to pass. Open '
+            'https://scholar.google.com/scholar?q=' + urllib.parse.quote_plus(query)
+            + ' in a browser, configure SERPAPI_KEY, or use the crossref or openalex source')
+
+
 @validate_count
 def search_scholarly(query: str, count: int = 10, year: int = None) -> dict:
     """
@@ -83,14 +109,15 @@ def search_scholarly(query: str, count: int = 10, year: int = None) -> dict:
     """
     try:
         from scholarly import scholarly as sch
-    except ImportError:
-        print("  ❌ scholarly 套件未安裝。請執行：pip install scholarly")
+    except ImportError as error:
+        print("  ❌ scholarly 無法載入，請依 scripts/requirements.txt 安裝相依套件："
+              + safe_error(error))
         raise ResearchError("gscholar_search.py/search_scholarly failed") from None
 
     sch.set_retries(3)
     sch.set_timeout(30)
 
-    results = []
+    results, search_iter = [], None
     try:
         if year:
             search_iter = sch.search_pubs(
@@ -112,15 +139,23 @@ def search_scholarly(query: str, count: int = 10, year: int = None) -> dict:
             if i < count - 1:
                 time.sleep(_REQ_INTERVAL)
 
-    except RECOVERABLE_ERRORS as e:
-        err_msg = safe_error(e)
+    except page_error_types() as e:
+        # Includes scholarly's own exceptions, raised when Google blocks a page,
+        # and the errors its parser raises on an unexpected row.
+        err_msg = safe_error(e) or type(e).__name__
+        if results:
+            incomplete = (f"Google Scholar 在取得 {len(results)} 筆後失敗，"
+                          f"結果不完整：{err_msg}")
+            print(f"  ⚠️  {incomplete}")
+            return {"total": len(results), "results": results, "incomplete": incomplete}
         if "captcha" in err_msg.lower() or "robot" in err_msg.lower():
-            print(f"  ⚠️  Google CAPTCHA 觸發。已取得 {len(results)} 筆，建議稍後再試。")
+            print("  ⚠️  Google CAPTCHA 觸發，建議稍後再試。")
         else:
-            print(f"  ❌ scholarly 搜尋失敗：{safe_error(e)}")
-        raise ResearchError("Google Scholar search failed: " + safe_error(e)) from None
+            print(f"  ❌ scholarly 搜尋失敗：{err_msg}")
+        raise ResearchError("Google Scholar search failed: " + err_msg) from None
 
-    return {"total": len(results), "results": results}
+    incomplete = _require_result_page(search_iter, results, count, query)
+    return {"total": len(results), "results": results, "incomplete": incomplete}
 
 
 def _parse_scholarly_pub(pub: dict) -> dict:
@@ -133,7 +168,7 @@ def _parse_scholarly_pub(pub: dict) -> dict:
 
     authors_raw = bib.get("author", [])
     if isinstance(authors_raw, list):
-        authors = [a.strip() for a in authors_raw[:5] if isinstance(a, str) and a.strip()]
+        authors = [a.strip() for a in authors_raw if isinstance(a, str) and a.strip()]
     else:
         authors = str(authors_raw)
 
@@ -152,8 +187,9 @@ def _parse_scholarly_pub(pub: dict) -> dict:
     return {
         "title":       title,
         "authors":     authors,
-        "authors_complete": bool(authors) and (len(authors) == len(authors_raw) if isinstance(authors, list) else True),
-        "authors_truncated": isinstance(authors_raw, list) and len(authors_raw) > 5,
+        # A search row shortens long author lists, and scholarly drops the
+        # ellipsis that would show it.
+        "authors_complete": False,
         "journal":     venue,
         "year":        year,
         "doi":         doi,
@@ -181,7 +217,7 @@ def search_serpapi(query: str, count: int = 10, year: int = None) -> dict:
     all_results = []
     total       = 0
     start       = 0
-    rate_retries = 0
+    incomplete  = ""
     page_size   = min(count, 10)  # SerpAPI 每頁最多 10 筆
 
     while len(all_results) < count:
@@ -198,29 +234,15 @@ def search_serpapi(query: str, count: int = 10, year: int = None) -> dict:
             params["as_yhi"] = year
 
         try:
-            r = safe_get(SERPAPI_URL, params=params, timeout=30)
-            if r.status_code == 401:
-                raise ResearchError("SerpAPI authentication rejected (401)")
-            if r.status_code == 429:
-                rate_retries += 1
-                if rate_retries >= 3:
-                    raise ResearchError("SerpAPI rate-limit retry budget exhausted")
-                time.sleep(retry_delay(r.headers.get("Retry-After"), default=5, maximum=30))
-                continue
-            r.raise_for_status()
-        except RECOVERABLE_ERRORS as e:
-            raise ResearchError("SerpAPI request failed: " + safe_error(e)) from None
-
-        rate_retries = 0
-        data       = metadata_object(r.json())
-        if data.get("error"):
-            raise ResearchError("SerpAPI: " + safe_error(data["error"]))
-        total      = data.get("search_information", {}).get("total_results", total)
-        if (isinstance(data, dict) and "organic_results" not in data
-                and (data.get("search_information") or {}).get("organic_results_state") == "Fully empty"):
-            page_items = []
-        else:
-            page_items = metadata_items(data, "organic_results")
+            data, page_items = _serpapi_page(params)
+        except page_error_types() as error:
+            if not all_results:
+                raise
+            incomplete = (f"SerpAPI 在取得 {len(all_results)} 筆後失敗，結果不完整："
+                          + safe_error(error))
+            print("  ⚠️  " + incomplete)
+            break
+        total = (data.get("search_information") or {}).get("total_results", total)
 
         if not page_items:
             break
@@ -234,7 +256,42 @@ def search_serpapi(query: str, count: int = 10, year: int = None) -> dict:
         start += len(page_items)
         time.sleep(_REQ_INTERVAL)
 
-    return {"total": total or len(all_results), "results": all_results}
+    return {"total": total or len(all_results), "results": all_results, "incomplete": incomplete}
+
+
+def _serpapi_page(params):
+    """One SerpAPI page and its rows, with a bounded retry for 429."""
+    for rate_retries in range(1, 4):
+        try:
+            r = safe_get(SERPAPI_URL, params=params, timeout=30)
+            if r.status_code == 401:
+                raise ResearchError("SerpAPI authentication rejected (401)")
+            if r.status_code == 429:
+                if rate_retries >= 3:
+                    raise ResearchError("SerpAPI rate-limit retry budget exhausted")
+                time.sleep(retry_delay(r.headers.get("Retry-After"), default=5, maximum=30))
+                continue
+            r.raise_for_status()
+            break
+        except RetryDeferred:
+            raise
+        except RECOVERABLE_ERRORS as e:
+            raise ResearchError("SerpAPI request failed: " + safe_error(e)) from None
+
+    # SerpAPI reports an empty page with an "error" sentence.
+    data  = metadata_object(json.loads(r.content))
+    empty = (data.get("search_information") or {}).get("organic_results_state") == "Fully empty"
+    if data.get("error") and not empty:
+        raise ResearchError("SerpAPI: " + safe_error(data["error"]))
+    if empty and "organic_results" not in data:
+        return data, []
+    return data, metadata_items(data, "organic_results")
+
+
+def _venue_year(venue):
+    """Last standalone year; ArXiv numbers such as 2106.09685 are identifiers."""
+    found = list(re.finditer(r"(?<![\d.:/])(?:1[5-9]|20)\d{2}(?!\d|\.\d)", venue))
+    return found[-1] if found else None
 
 
 def _parse_serpapi_result(item: dict) -> dict:
@@ -242,24 +299,25 @@ def _parse_serpapi_result(item: dict) -> dict:
     # 作者資訊
     record_title = metadata_title(item)
     pub_info = field(item, "publication_info", dict, {})
-    authors_raw = field(pub_info, "authors", list, [])
-    if authors_raw:
-        authors = [a["name"].strip() for a in authors_raw[:5]
-                        if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
-    else:
-        summary = field(pub_info, "summary", str, "")
-        authors = summary.split(" - ")[0].strip() if " - " in summary else "N/A"
+    summary = field(pub_info, "summary", str, "")
+    # The summary line gives the authors in order. publication_info.authors only
+    # lists those with a Scholar profile, so it may omit even the first author.
+    listed = summary.split(" - ")[0] if " - " in summary else ""
+    authors = [name.strip() for name in listed.replace("...", "…").replace("…", "").split(",") if name.strip()]
+    complete = bool(authors) and "…" not in listed and "..." not in listed
+    if not authors:
+        authors = [a["name"].strip() for a in field(pub_info, "authors", list, [])
+                   if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()] or "N/A"
 
     # 期刊 / 年份（從 summary 解析：「Authors - Journal, Year - ...」）
-    summary = field(pub_info, "summary", str, "")
     journal = "N/A"
     year    = "N/A"
     parts   = summary.split(" - ")
     if len(parts) >= 2:
         venue_year = parts[1].strip()
-        m = re.search(r"(\d{4})", venue_year)
+        m = _venue_year(venue_year)
         if m:
-            year    = m.group(1)
+            year    = m.group(0)
             journal = venue_year[:m.start()].rstrip(", ").strip() or "N/A"
 
     # PDF 連結
@@ -284,8 +342,8 @@ def _parse_serpapi_result(item: dict) -> dict:
     return {
         "title":      record_title,
         "authors":    authors,
-        "authors_complete": bool(authors) and (len(authors) == len(authors_raw) if isinstance(authors, list) else True),
-        "authors_truncated": isinstance(authors_raw, list) and len(authors_raw) > 5,
+        "authors_complete": complete,
+        "authors_truncated": "…" in listed or "..." in listed,
         "journal":    journal,
         "year":       year,
         "doi":        "",
@@ -335,42 +393,50 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
     validate_search_page(page)
 
     results, seen_papers, visited = [], set(), {url}
-    current_start = 0
-    while True:
-        validate_search_page(page)
-        batch = _parse_scholar_page(page)
-        if not batch:
-            validate_search_page(page, empty=True)
-            break
-        added = 0
-        for paper in batch:
-            identity = (paper.get('doi') or paper.get('pub_url') or paper.get('eprint_url')
-                        or (paper.get('title', ''), str(paper.get('year', '')), paper.get('authors', '')))
-            if identity not in seen_papers:
-                seen_papers.add(identity)
-                results.append(paper)
-                added += 1
-        if not added or len(results) >= count:
-            break
-        candidates = []
-        for link in page.css('a[href*="start="]'):
-            next_url = urllib.parse.urljoin(url, link.attrib.get('href', ''))
-            parsed = urllib.parse.urlsplit(next_url)
-            if parsed.hostname != 'scholar.google.com':
-                continue
-            offset = urllib.parse.parse_qs(parsed.query).get('start', [''])[0]
-            if offset.isdigit() and int(offset) > current_start and next_url not in visited:
-                candidates.append((int(offset), next_url))
-        if not candidates:
-            break
-        current_start, next_url = min(candidates)
-        visited.add(next_url)
-        time.sleep(15)
-        try:
-            page = StealthyFetcher.fetch(next_url, headless=True, network_idle=True, timeout=30000)
-        except RECOVERABLE_ERRORS as error:
-            raise ResearchError('Google Scholar pagination failed: ' + safe_error(error)) from None
-    return {'total': len(results), 'total_is_estimate': False, 'results': results[:count]}
+    current_start, incomplete = 0, ""
+    try:
+        while True:
+            validate_search_page(page)
+            batch = _parse_scholar_page(page)
+            if not batch:
+                validate_search_page(page, empty=True)
+                break
+            added = 0
+            for paper in batch:
+                identity = (paper.get('doi') or paper.get('pub_url') or paper.get('eprint_url')
+                            or (paper.get('title', ''), str(paper.get('year', '')), paper.get('authors', '')))
+                if identity not in seen_papers:
+                    seen_papers.add(identity)
+                    results.append(paper)
+                    added += 1
+            if not added or len(results) >= count:
+                break
+            candidates = []
+            for link in page.css('a[href*="start="]'):
+                next_url = urllib.parse.urljoin(url, link.attrib.get('href', ''))
+                parsed = urllib.parse.urlsplit(next_url)
+                if parsed.hostname != 'scholar.google.com':
+                    continue
+                offset = urllib.parse.parse_qs(parsed.query).get('start', [''])[0]
+                if offset.isdigit() and int(offset) > current_start and next_url not in visited:
+                    candidates.append((int(offset), next_url))
+            if not candidates:
+                break
+            current_start, next_url = min(candidates)
+            visited.add(next_url)
+            time.sleep(15)
+            try:
+                page = StealthyFetcher.fetch(next_url, headless=True, network_idle=True, timeout=30000)
+            except RECOVERABLE_ERRORS as error:
+                raise ResearchError('Google Scholar pagination failed: ' + safe_error(error)) from None
+    except page_error_types() as error:
+        if not results:
+            raise
+        incomplete = (f"Google Scholar 在取得 {len(results[:count])} 筆後失敗，結果不完整："
+                      + safe_error(error))
+        print("  ⚠️  " + incomplete)
+    return {'total': len(results), 'total_is_estimate': False, 'results': results[:count],
+            'incomplete': incomplete}
 
 
 def _parse_scholar_page(page) -> list:
@@ -388,6 +454,10 @@ def _parse_scholar_page(page) -> list:
         # 標題
         title_el = card.css("h3.gs_rt a") or card.css(".gs_rt a") or card.css("h3 a")
         title    = selector_text(title_el, "N/A")
+        if not title_el:
+            # [CITATION] and some [BOOK] rows have a title but no link.
+            heading = selector_text(card.css("h3.gs_rt") or card.css(".gs_rt") or card.css("h3"))
+            title = re.sub(r"^(?:\s*\[[A-Z]+\])+\s*", "", heading).strip() or "N/A"
 
         # 連結
         pub_url  = title_el[0].attrib.get("href", "") if title_el else ""
@@ -457,9 +527,9 @@ def _parse_gs_meta(meta: str) -> tuple:
 
     if len(parts) >= 2:
         venue = parts[1]
-        m = re.search(r"(\d{4})", venue)
+        m = _venue_year(venue)
         if m:
-            year    = m.group(1)
+            year    = m.group(0)
             journal = venue[:m.start()].rstrip(", ").strip() or "N/A"
         else:
             journal = venue
@@ -546,8 +616,7 @@ def download_pdf(result: dict, output_dir: Path) -> bool:
         print(f"  ⚠️ 無直接 PDF 連結，嘗試核對 ArXiv 書目：{title[:50]}")
         return download_exact_arxiv_match(result, output_dir)
 
-    oa_tag = "🔓 OA" if result.get("is_oa") else "🔒"
-    print(f"  ⬇️  下載：{title[:55]}...  {oa_tag}")
+    print(f"  ⬇️  下載：{title[:55]}...")
 
     for label, url in urls_to_try:
         try:
@@ -577,11 +646,12 @@ def print_results(data: dict):
     print(f"\n{'='*70}\n")
 
     for i, r in enumerate(results, 1):
-        oa_tag = "🔓 Open Access" if r.get("is_oa") else "🔒"
+        # Scholar's [PDF] link may be any copy (a repository, ResearchGate);
+        # it says nothing about the article's licence.
+        oa_tag = "📄 有 PDF 連結" if r.get("is_oa") else ""
         print(f"[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ', '.join(authors) if isinstance(authors, list) else authors
-        author_text = (author_text or 'N/A') + (' et al.' if r.get('authors_truncated') else '')
+        author_text = display_authors(authors, r.get('authors_truncated', False)) or 'N/A'
         print(f"    作者    : {author_text}")
         print(f"    年份    : {r['year']}")
         print(f"    期刊    : {r['journal']}")
@@ -672,15 +742,23 @@ SerpAPI Key 設定（配額依帳戶方案）：
 
         print(f"\n📥 開始下載 PDF（{total} 篇）...\n")
         for r in results:
+            no_link = not _resolve_pdf_urls(r)
             ok = download_pdf(r, out_dir)
             if ok:
                 success += 1
+            elif no_link:  # 無 PDF 連結，也未找到相符的 ArXiv 版本
+                skip += 1
             else:
                 failed += 1
             time.sleep(1)
 
         print(f"\n📊 下載完成：✅ {success} 篇成功 / ⏭️ {skip} 篇無連結 / ❌ {failed} 篇失敗")
         print(f"   輸出目錄：{out_dir.resolve()}\n")
+
+    if data.get("incomplete"):
+        # Keep what was found, but never record the search as complete.
+        STATE.setdefault("provider_evidence", {}).setdefault("gscholar", {})["incomplete"] = data["incomplete"]
+        raise ResearchError(data["incomplete"])
 
 
 if __name__ == "__main__":

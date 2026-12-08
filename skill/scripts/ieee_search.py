@@ -20,6 +20,7 @@ IEEE 官方 API Key 申請：
 
 from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names
 from research_cli import add_common_arguments, configure_common, capture_records
+from research_records import display_authors
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
 import os
@@ -33,7 +34,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 IEEE_API_KEY = os.environ.get("IEEE_API_KEY", "")
 IEEE_API_URL  = "https://ieeexploreapi.ieee.org/api/v1/search/articles"
 IEEE_OPEN_URL = "https://ieeexplore.ieee.org/rest/search"
@@ -76,7 +77,7 @@ def search_ieee_by_doi(doi: str) -> dict | None:
         if clean_highlight(e.get("doi", "")).strip().casefold() != doi.strip().casefold():
             raise ResearchError("IEEE returned a different or missing DOI")
         authors_raw = e.get("authors", [])
-        authors = [a["preferredName"] for a in (authors_raw if isinstance(authors_raw, list) else [])
+        authors = [clean_highlight(a["preferredName"]) for a in (authors_raw if isinstance(authors_raw, list) else [])
                    if a.get("preferredName")]
         article_id = str(e.get("articleNumber", ""))
         return {
@@ -90,7 +91,7 @@ def search_ieee_by_doi(doi: str) -> dict | None:
             "cited_by":    e.get("citationCount", 0),
             "open_access": e.get("accessType", "") == "OPEN_ACCESS",
             "type":        e.get("contentType", "N/A"),
-            "abstract":    e.get("abstract", ""),
+            "abstract":    clean_highlight(e.get("abstract", "")),
             "pdf_url":     (f"https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber={article_id}"
                             if article_id else ""),
         }
@@ -124,7 +125,7 @@ def search_ieee_open(query: str, count: int = 10) -> dict:
     for e in entries:
         authors_raw = e.get("authors", [])
         if isinstance(authors_raw, list):
-            authors = [a["preferredName"] for a in authors_raw if a.get("preferredName")]
+            authors = [clean_highlight(a["preferredName"]) for a in authors_raw if a.get("preferredName")]
         else:
             authors = str(authors_raw)
 
@@ -141,7 +142,7 @@ def search_ieee_open(query: str, count: int = 10) -> dict:
             "cited_by":    e.get("citationCount", 0),
             "open_access": e.get("accessType", "") == "OPEN_ACCESS",
             "type":        e.get("contentType", "N/A"),
-            "abstract":    e.get("abstract", ""),
+            "abstract":    clean_highlight(e.get("abstract", "")),
             "pdf_url":     (f"https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber={article_id}"
                             if article_id else ""),
         })
@@ -173,7 +174,7 @@ def _parse_ieee_api_item(e):
     record_title = metadata_title(e)
     article_id = str(field(e, "article_number", (str, int), ""))
     author_container = field(e, "authors", dict, {})
-    authors, complete, _ = names(author_container.get("authors"), key="full_name")
+    authors, complete = names(author_container.get("authors"), key="full_name")
     return {"title": record_title, "authors": authors, "authors_complete": complete,
             "journal": field(e, "publication_title", str, "N/A"),
             "date": field(e, "publication_date", str, "N/A"), "doi": field(e, "doi", str, ""),
@@ -253,7 +254,7 @@ def search_scrapling(query: str, count: int = 10) -> dict:
         # 作者
         authors_els = item.css('p.author a') or item.css('.authors a') or item.css('[class*="author"] a')
         authors = [
-            selector_text(a, "").strip() for a in list(authors_els)[:5] if selector_text(a)
+            selector_text(a, "").strip() for a in authors_els if selector_text(a)
         ]
 
         # 期刊/會議
@@ -306,11 +307,13 @@ def _parse_ieee_json_in_page(page, count: int) -> list:
                 continue
             records, _ = json.JSONDecoder().raw_decode(text[m.start(1):])
             results = []
-            for e in records[:count]:
+            # Page JSON can hold null entries; skip them, keep the rest.
+            for e in [e for e in (records if isinstance(records, list) else []) if isinstance(e, dict)][:count]:
                 article_id = str(e.get("articleNumber", ""))
                 authors_raw = e.get("authors", [])
-                authors = [a["preferredName"] for a in
-                           (authors_raw if isinstance(authors_raw, list) else []) if a.get("preferredName")]
+                authors_raw = authors_raw if isinstance(authors_raw, list) else []
+                authors = [clean_highlight(a["preferredName"]) for a in authors_raw
+                           if isinstance(a, dict) and isinstance(a.get("preferredName"), str) and a["preferredName"]]
                 results.append({
                     "title":       clean_highlight(e.get("articleTitle") or e.get("title") or "N/A"),
                     "authors":     authors,
@@ -322,13 +325,13 @@ def _parse_ieee_json_in_page(page, count: int) -> list:
                     "cited_by":    e.get("citationCount", 0),
                     "open_access": e.get("accessType", "") == "OPEN_ACCESS",
                     "type":        e.get("contentType", "N/A"),
-                    "abstract":    e.get("abstract", ""),
+                    "abstract":    clean_highlight(e.get("abstract", "")),
                     "pdf_url":     (f"https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber={article_id}"
                                     if article_id else ""),
                 })
             if results:
                 return results
-    except (ValueError, ResearchError):
+    except (ValueError, TypeError, AttributeError, ResearchError):
         pass
     return []
 
@@ -370,11 +373,12 @@ def download_pdf_scrapling(article_id: str, title: str,
             safe_session_get(session, article_url, timeout=15, headers={
                 "Accept": "text/html,application/xhtml+xml",
                 "Referer": "https://ieeexplore.ieee.org/search/searchresult.jsp",
-            })
+            }).close()  # only the session cookies are needed
             time.sleep(0.5)
         except RECOVERABLE_ERRORS:
             pass
 
+        r = None
         try:
             r = safe_session_get(session, pdf_url, timeout=60, headers={
                 "Referer":  article_url,
@@ -388,14 +392,19 @@ def download_pdf_scrapling(article_id: str, title: str,
                 print(f"  ✅ [Scrapling] 儲存成功"
                       f"（{len(r.content)/1024:.1f} KB）：{filepath.name}")
                 return True
-            elif r.status_code in (302, 303):
-                print(f"  🔒 [Scrapling] 被重導向（需相應機構授權 或機構登入）")
+            elif r.status_code in (302, 303) or _sign_in_page(r):
+                print(f"  🔒 [Scrapling] 被重導向到登入頁（需相應機構授權 或機構登入）")
             elif r.status_code == 403:
                 print(f"  🔒 [Scrapling] 403 存取拒絕（請確認文章與 API 的存取授權）")
+            elif r.status_code == 200:
+                print(f"  🔒 [Scrapling] 回應不是 PDF（可能需要登入或授權）：{article_id}")
             else:
                 print(f"  ❌ [Scrapling] HTTP {r.status_code}：{article_id}")
         except RECOVERABLE_ERRORS as e:
             print(f"  ❌ [Scrapling] 錯誤：{safe_error(e)}")
+        finally:
+            if r is not None:
+                r.close()
 
     return False
 
@@ -413,9 +422,7 @@ def print_results(data: dict):
         oa_tag = "🔓 Open Access" if r["open_access"] else "🔒"
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ", ".join(authors) if isinstance(authors, list) else authors
-        if author_text and r.get('authors_complete') is False:
-            author_text += " et al."
+        author_text = display_authors(authors, r.get('authors_complete') is False)
         print(f"    作者    : {author_text or 'N/A'}")
         print(f"    來源    : {r['journal']}  ({r['date']})")
         print(f"    DOI     : {r['doi']}")
@@ -428,6 +435,12 @@ def print_results(data: dict):
             print(f"    PDF     : {r['pdf_url']}")
     print(f"\n{'='*70}")
     print(f"共找到 {data['total']} 筆（顯示 {len(results)} 筆）")
+
+
+def _sign_in_page(response):
+    """A followed redirect can end on IEEE's sign-in page with HTTP 200."""
+    final = str(getattr(response, "url", "") or "")
+    return bool(re.search(r"(?i)login|signin|sign-in|authenticat|/sso/", final))
 
 
 @checked_download
@@ -448,20 +461,26 @@ def download_pdf_ieee(article_id: str, title: str, output_dir: Path, doi: str = 
     print(f"  ⬇️  下載：{title[:60]}...")
     pdf_url = (f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?"
                f"tp=&arnumber={article_id}&ref=")
+    r = None
     try:
         r = safe_get(pdf_url, headers=HEADERS_BROWSER, timeout=60, allow_redirects=True)
         if r.status_code == 200 and "pdf" in r.headers.get("Content-Type", "").lower():
             save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity="ieee:" + str(article_id))
             print(f"  ✅ 儲存成功（{len(r.content)/1024:.1f} KB）：{filepath.name}")
             return True
-        elif r.status_code in (302, 303):
-            print(f"  🔒 被重導向（需機構授權 IP 或登入）；可嘗試加 --scrapling")
+        elif r.status_code in (302, 303) or _sign_in_page(r):
+            print(f"  🔒 被重導向到登入頁（需機構授權 IP 或登入）；可嘗試加 --scrapling")
         elif r.status_code == 403:
             print(f"  🔒 存取拒絕（請確認存取授權；Scrapling 不保證取得權限）")
+        elif r.status_code == 200:
+            print(f"  🔒 回應不是 PDF（可能需要登入或授權）：{article_id}")
         else:
             print(f"  ❌ HTTP {r.status_code}：{article_id}")
     except RECOVERABLE_ERRORS as e:
         print(f"  ❌ 錯誤：{safe_error(e)}")
+    finally:
+        if r is not None:  # an unread error response keeps its connection open
+            r.close()
     return False
 
 

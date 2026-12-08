@@ -37,19 +37,31 @@ def failure_record(error):
     return failure
 
 
-def run_fallback(args, error):
+def candidate_source(result):
+    names = sorted({s['provider'] for row in result.get('records') or [] for s in row.get('sources', [])})
+    return ', '.join(names) or 'the alternate source'
+
+
+def run_fallback(args, error, partial=False):
+    """Try the opted-in alternate sources after S2 failed.
+
+    With partial=True S2 already returned some rows: they stay, the alternate
+    source only fills the rest, and the run still ends as an error so that a
+    batch retries S2 instead of treating the result as complete.
+    """
     import research_common as C
     from paper_research import (execute_job, future_deferral, collect_origin_cooldowns,
                                 inherited_origin_cooldowns)
     evidence = CLI.STATE['provider_evidence']
-    evidence['s2']['status'] = 'failed'
+    evidence['s2']['status'] = 'incomplete' if partial else 'failed'
     evidence['s2']['error'] = failure_record(error)
     evidence['s2']['deferred_retries'] = list(C.DEFERRED_RETRIES)
     evidence['fallback_attempts'] = []
     if not args.fallback_sources:
         raise error
     print('S2 failed: ' + C.safe_error(error))
-    request = dict(run_id=CLI.STATE['run_id'] + '-fallback', download=args.download, count=args.count,
+    count = max(1, args.count - len(CLI.STATE.get('records') or [])) if partial else args.count
+    request = dict(run_id=CLI.STATE['run_id'] + '-fallback', download=args.download, count=count,
                    version_policy=args.version_policy, max_pdf_mb=args.max_pdf_mb)
     cooldowns = json.loads(args.fallback_cooldowns) if args.fallback_cooldowns else {}
     origin_cooldowns = inherited_origin_cooldowns()
@@ -59,7 +71,7 @@ def run_fallback(args, error):
     for source in dict.fromkeys(args.fallback_sources):
         attempt = {'source': source}
         evidence['fallback_attempts'].append(attempt)
-        if source == 'arxiv' and args.count > 100:
+        if source == 'arxiv' and count > 100:
             attempt.update(status='skipped', reason='ArXiv API supports at most 100 results')
             continue
         deadline = cooldowns.get(source)
@@ -95,9 +107,12 @@ def run_fallback(args, error):
         evidence['effective_sources'] = sorted({s['provider'] for row in candidate['records'] for s in row.get('sources', [])})
         if args.save:
             path = CLI.STATE['output'] / ('fallback-' + CLI.STATE['run_id'] + '.json')
-            C._atomic_write(path, C.safe_error(json.dumps(candidate['records'], ensure_ascii=False, indent=2)).encode('utf-8'))
+            C._atomic_write(path, json.dumps(C.safe_data(candidate['records']), ensure_ascii=False, indent=2).encode('utf-8'))
         if candidate['exit_code'] == 0:
             evidence['fallback_used'] = True
+            if partial:
+                raise C.ResearchError('S2 results are incomplete; rows from ' + candidate_source(candidate)
+                                      + ' were added, and S2 needs another attempt; see provider_evidence')
             print('Alternate source completed; S2 remains failed. See provider_evidence in the run manifest.')
             return
     raise C.ResearchError('S2 failed and no alternate source completed the request; see provider_evidence')

@@ -4,7 +4,7 @@ Elsevier Scopus & ScienceDirect 搜尋與下載工具
 執行模式（兩種）：
   1. Scopus API    （預設；使用 Elsevier 官方 Scopus API，需 API Key）
   2. Scrapling 模式（加 --scrapling；使用 StealthyFetcher 直接爬取 ScienceDirect，
-                     無需 API Key；需事先安裝 Scrapling）
+                     搜尋無需 API Key，下載全文仍需；需事先安裝 Scrapling）
 
 使用方式：
     python elsevier_search.py --query "deep learning" --count 10
@@ -17,7 +17,7 @@ Elsevier Scopus & ScienceDirect 搜尋與下載工具
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
 import os
 import re
 import json
@@ -29,7 +29,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 API_KEY  = os.environ.get("ELSEVIER_API_KEY", "")  # 設為空，強制從 .env 讀取
 HEADERS_JSON = {"X-ELS-APIKey": API_KEY, "Accept": "application/json"}
 HEADERS_PDF  = {"X-ELS-APIKey": API_KEY, "Accept": "application/pdf"}
@@ -50,9 +50,14 @@ def is_elsevier_doi(doi: str) -> bool:
     return any(doi.startswith(p) for p in ELSEVIER_DOI_PREFIXES)
 
 
+def _is_preview(reply):
+    """Unentitled requests may answer 200 with only the first page."""
+    return "first page" in str(reply.headers.get("X-ELS-Status", "")).lower()
+
+
 def search_scopus_by_doi(doi: str) -> dict | None:
     """透過 Scopus API 查詢單篇論文 DOI。"""
-    url = f"https://api.elsevier.com/content/search/scopus?query=doi({doi})"
+    url = f"https://api.elsevier.com/content/search/scopus?query=doi({doi_path(doi)})"
     hdrs = {"X-ELS-APIKey": HEADERS_JSON.get("X-ELS-APIKey", ""), "Accept": "application/json"}
     try:
         r = safe_get(url, headers=hdrs, timeout=15)
@@ -143,7 +148,9 @@ def print_results(data: dict):
     print(f"\n{'='*70}")
     for i, r in enumerate(results, 1):
         oa_tag  = "🔓 Open Access" if r["open_access"] else "🔒"
-        els_tag = "📥 可下載" if r["elsevier"] else ""
+        # An Elsevier DOI only says where the full text lives, not who may read it.
+        els_tag = ("📄 Elsevier 全文（OA）" if r["open_access"] else
+                   "📄 Elsevier 全文（下載需 API Key 與相應授權）") if r["elsevier"] else ""
         print(f"\n[{i}] {r['title']}")
         print(f"    作者    : {r['author']}")
         print(f"    期刊    : {r['journal']}  ({r['date']})")
@@ -177,11 +184,14 @@ def download_pdf(doi: str, title: str, output_dir: Path) -> bool:
         return True
 
     print(f"  ⬇️  下載：{title[:60]}...")
+    r = None
     try:
-        url = FULLTEXT_URL.format(doi=doi)
+        url = FULLTEXT_URL.format(doi=doi_path(doi))
         r   = safe_get(url, headers=HEADERS_PDF, timeout=60)
 
-        if r.status_code == 200 and "pdf" in r.headers.get("Content-Type", ""):
+        if r.status_code == 200 and _is_preview(r):
+            print("  🔒 僅提供首頁預覽（無全文授權），不儲存")
+        elif r.status_code == 200 and "pdf" in r.headers.get("Content-Type", ""):
             save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity="doi:" + doi.lower())
             size_kb = len(r.content) / 1024
             print(f"  ✅ 儲存成功（{size_kb:.1f} KB）：{filepath.name}")
@@ -196,6 +206,9 @@ def download_pdf(doi: str, title: str, output_dir: Path) -> bool:
             print(f"  ❌ HTTP {r.status_code}：{doi}")
     except RECOVERABLE_ERRORS as e:
         print(f"  ❌ 錯誤：{safe_error(e)}")
+    finally:
+        if r is not None:  # an unread error response keeps its connection open
+            r.close()
     return False
 
 
@@ -205,7 +218,7 @@ def download_pdf(doi: str, title: str, output_dir: Path) -> bool:
 def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
     """
     使用 Scrapling StealthyFetcher 直接爬取 ScienceDirect 搜尋結果。
-    完全獨立，無需 API Key。
+    搜尋無需 API Key；下載全文仍經 Elsevier API，需要 API Key 與相應授權。
     需事先安裝：pip install 'scrapling[fetchers]' && scrapling install
     """
     try:
@@ -318,12 +331,6 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
     使用 Scrapling（curl_cffi）以 Chrome TLS 指紋下載 Elsevier PDF。
     透過 Elsevier Full-Text API，存取依 OA 狀態或機構授權。
     """
-    try:
-        from curl_cffi import requests as cf_requests
-    except ImportError:
-        print("  ❌ curl_cffi 未安裝（應隨 scrapling[fetchers] 一起安裝）")
-        return False
-
     if not doi and not pii:
         print(f"  ⚠️  無 DOI 或 PII，略過：{title[:50]}")
         return False
@@ -336,18 +343,29 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
     if cached_pdf(filepath):
         print(f"  ✅ 已存在：{filepath.name}")
         return True
+    if not API_KEY:
+        # Only the ScienceDirect search page needs no key; full text is served
+        # by the Elsevier API, which rejects a request without one.
+        raise ResearchError("Elsevier full text needs ELSEVIER_API_KEY and matching access; "
+                            "--scrapling searches without a key but cannot download without one")
+    try:
+        from curl_cffi import requests as cf_requests
+    except ImportError:
+        print("  ❌ curl_cffi 未安裝（應隨 scrapling[fetchers] 一起安裝）")
+        return False
 
     print(f"  ⬇️  [Scrapling] 下載（需相應授權）：{title[:60]}...")
-    url = FULLTEXT_URL.format(doi=doi) if doi else f"https://api.elsevier.com/content/article/pii/{pii}"
+    url = FULLTEXT_URL.format(doi=doi_path(doi)) if doi else f"https://api.elsevier.com/content/article/pii/{pii}"
 
     with cf_requests.Session(impersonate="chrome") as session:
+        r = None
         try:
             r = safe_session_get(session, url, timeout=60, headers={
                 "X-ELS-APIKey": API_KEY,
                 "Accept":       "application/pdf",
                 "Referer":      "https://www.sciencedirect.com/",
             })
-            if r.status_code == 200 and (
+            if r.status_code == 200 and not _is_preview(r) and (
                 "pdf" in r.headers.get("content-type", "").lower() or
                 r.content[:4] == b"%PDF"
             ):
@@ -362,6 +380,9 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
                 print(f"  ❌ [Scrapling] HTTP {r.status_code}：{doi}")
         except RECOVERABLE_ERRORS as e:
             print(f"  ❌ [Scrapling] 錯誤：{safe_error(e)}")
+        finally:
+            if r is not None:
+                r.close()
     return False
 
 
@@ -403,7 +424,7 @@ def main():
     parser.add_argument("--download", "-d", action="store_true",    help="下載 Elsevier 期刊 PDF（依 OA 或機構授權）")
     parser.add_argument("--save",     "--save-json", action="store_true", help="儲存搜尋結果為 JSON")
     parser.add_argument("--scrapling",      action="store_true",
-                        help="使用 Scrapling 模式（StealthyFetcher 爬取 ScienceDirect，無需 API Key）")
+                        help="使用 Scrapling 模式（StealthyFetcher 爬取 ScienceDirect；搜尋無需 API Key，--download 仍需 ELSEVIER_API_KEY）")
     parser.epilog = (parser.epilog or "") + "\n\n" + 'Count must be positive. Search and single-article modes are exclusive. Supported count maximum: 25. Scrapling rejects nondefault --sort/--start. Other publishers are reported unavailable in download summaries. Single-article metadata uses API; --scrapling requires --download. '
     add_common_arguments(parser)
     args = parser.parse_args()
@@ -470,6 +491,14 @@ def main():
             if download_pdf(r["doi"], r["title"], OUTPUT_DIR):
                 success += 1
 
+        # 沒有 DOI 的列無法向全文 API 請求，原因與「非 Elsevier 出版」不同。
+        no_doi = [r for r in other if not r.get("doi")]
+        other  = [r for r in other if r.get("doi")]
+        if no_doi:
+            print(f"\n⚠️  以下 {len(no_doi)} 篇的 Scopus 紀錄沒有 DOI，無法請求全文：")
+            for r in no_doi:
+                print(f"   - {r['title'][:60]} ({r['journal']})")
+                record_unavailable("", r.get("title", ""), reason="Scopus record has no DOI")
         if other:
             print(f"\n⚠️  以下 {len(other)} 篇非 Elsevier 出版，無法透過此 API 下載：")
             for r in other:
