@@ -113,6 +113,9 @@ def _unwrap_declarations(value):
 def plain_text(value):
     # Before '<' inside a comment or CDATA section can be escaped.
     value = _unwrap_declarations(value)
+    # Any comment or CDATA opening left now is unterminated, so it is text.
+    # Python's parser before 3.12.12 rescans the rest of the input for each one.
+    value = re.sub(r'<!(?=--|\[CDATA\[)', '&lt;!', value)
     parser = _MetadataText({tag.lower() for tag in re.findall(r'</([^\s<>]+)\s*>', value)})
     parser.feed(re.sub(r'<(?![^<>]*>)', '&lt;', value))
     parser.close()

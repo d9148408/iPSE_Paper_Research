@@ -629,6 +629,9 @@ class Robustness228(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotIn('&lt;', plain(f'Detecting <{name}> when n < 5 &amp; more'))
                 self.assertIn('n < 5 & more', plain(f'Detecting <{name}> when n < 5 &amp; more'))
+        # Unterminated openings are text on every Python version.
+        self.assertEqual(plain('A <!--x> B'), 'A <!--x> B')
+        self.assertEqual(plain('A <![CDATA[x> B'), 'A <![CDATA[x> B')
         for hostile in ('<!--' * 40000, '<![CDATA[' * 20000, '<!--x>' * 20000):
             started = time.monotonic()
             plain(hostile)

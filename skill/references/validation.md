@@ -285,6 +285,8 @@ In the same pass:
 
 The 41 real PDFs from the live checks still all verify offline after these changes.
 
+The Windows CI run on Python 3.12.10 then failed one timing test. Title cleanup took 3.3 s on 20,000 unterminated `<!--x>` openings, against 0.01 s on Python 3.12.14, because the HTML parser in older Python versions rescans the rest of the input for each opening. An unterminated comment or CDATA opening is now escaped as text before parsing, so the result and the running time no longer depend on the Python version.
+
 Still open: a decision on the browser-impersonation routes (owner's decision); lower-priority items from the first review's A3 list, such as POST requests ignoring `Retry-After`, `--resume` after moving a results folder, partial stdout of a timed-out job, and single-page scraping in some providers; titles hyphenated across a line break are not matched.
 
 Known limitations: free text containing spaces, such as `see token=… here`, is not masked unless it holds a configured value or a URL; PDF text extraction can separate accents from letters (`Milicˇic´`), so an accented first author may not be matched and identity then relies on the DOI and title.
