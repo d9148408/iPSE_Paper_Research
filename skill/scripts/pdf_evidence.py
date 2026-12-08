@@ -380,6 +380,24 @@ def header_text(first, title=''):
     return first[:2500]
 
 
+_LINE_HYPHEN = re.compile(r'(\w)[-\u2010\u00ad][ \t]*\r?\n\s*(\w)')
+
+
+def has_title(text, title):
+    """Title words in a page, also when the layout broke a word at a line end.
+
+    "dis-" + "tillation" is tried both joined and as two words, since a real
+    hyphen ("Self-" + "Supervised") can stand at a line end too. A soft
+    hyphen (U+00AD) is never part of a word.
+    """
+    if not title:
+        return False
+    for variant in (text, _LINE_HYPHEN.sub(r'\1\2', text).replace('\u00ad', '')):
+        if contains_words(normalize_text(unicodedata.normalize('NFKC', variant)), title, True):
+            return True
+    return False
+
+
 def contains_words(text, phrase, mark=False):
     """Whole-word phrase match on normalized text: "Part I" is not "Part II".
 
@@ -404,13 +422,13 @@ def article_evidence(data, expected):
     dois = doi_tokens(first, wanted_doi)
     # NFKC folds ligatures (ﬁ) and composes accents on both sides.
     title = normalize_text(unicodedata.normalize('NFKC', str(expected.get('title') or '')))
-    title_match = len(title) >= 15 and contains_words(normalize_text(unicodedata.normalize('NFKC', identity_text)), title, True)
+    title_match = len(title) >= 15 and has_title(identity_text, title)
     header = header_text(identity_first, title)
     # A short page 1 without an abstract or section heading is a cover page
     # (repository, publisher); the article's own heading then opens page 2.
     if len(texts) > 1 and len(normalize_text(identity_first)) < 600 and not _HEADER_END.search(identity_first):
         header += '\n' + header_text(article_text(texts[1]), title)
-    header_title = title_match and contains_words(normalize_text(unicodedata.normalize('NFKC', header)), title, True)
+    header_title = title_match and has_title(header, title)
     authors = expected.get('authors') or []
     if isinstance(authors, str):
         authors = [authors.split(',')[0]]

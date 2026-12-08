@@ -149,6 +149,71 @@ def configure_exports(request, manifest, requested=None, legacy=False):
     request.update(export_formats=formats, export_paths={f: paths[f] for f in formats})
 
 
+def relocate(report, manifest, requested, parser):
+    """Resume a batch whose folder was moved or renamed since it was saved.
+
+    Saved paths are absolute. Export files always stand beside the manifest,
+    so their one common folder shows where the manifest was; when that folder
+    no longer exists, the paths under it move with the manifest. A folder that
+    still exists is never replaced: a manifest naming one is refused as before,
+    so it cannot direct writes elsewhere. An output folder kept apart is named
+    with --output-dir, which may differ from the saved one only once that one
+    no longer exists.
+    """
+    request = report['request']
+    saved_output = Path(report['output_dir'])
+    moves = []
+    parents = {Path(path).parent for path in (request.get('export_paths') or {}).values()}
+    if len(parents) == 1:
+        old = parents.pop()
+        if not old.exists() and old.resolve() != manifest.parent:
+            moves.append((old, manifest.parent))
+
+    def moved(path):
+        for old, new in moves:
+            try:
+                return new / Path(path).relative_to(old)
+            except ValueError:
+                continue
+        return Path(path)
+
+    output = moved(saved_output)
+    saved_pdfs = any(row.get('success') and row.get('artifacts')
+                     for job in report['jobs'] for row in (job.get('result') or {}).get('downloads') or [])
+    if requested and requested != output.resolve():
+        if output.exists():
+            parser.error('Resume must use the original output directory')
+        moves.append((saved_output, requested))
+        output = requested
+    elif saved_pdfs and not output.exists():
+        # Running on would download every saved PDF again into the old place.
+        parser.error(f'The saved output directory no longer exists: {output}. '
+                     'If it was moved, pass its new location with --output-dir')
+    if not moves:
+        return
+    # The most specific folder wins when one lies inside the other.
+    moves.sort(key=lambda pair: len(pair[0].parts), reverse=True)
+
+    def visit(item):
+        if isinstance(item, dict):
+            for key in ('artifact', 'manifest'):
+                if isinstance(item.get(key), str) and Path(item[key]).is_absolute():
+                    item[key] = str(moved(item[key]))
+            for value in item.values():
+                visit(value)
+        elif isinstance(item, list):
+            for value in item:
+                visit(value)
+
+    report['output_dir'] = str(output)
+    request['export_paths'] = {f: str(moved(path)) for f, path in (request.get('export_paths') or {}).items()}
+    for job in report['jobs']:
+        visit(job)
+    at = datetime.now(timezone.utc).isoformat()
+    report.setdefault('relocations', []).extend(
+        {'from': str(old), 'to': str(new), 'at': at} for old, new in moves)
+
+
 def share_cooldowns(blocked_sources, fallback_cooldowns):
     """One provider deadline applies to both direct jobs and fallback jobs."""
     for source, blocked in blocked_sources.items():
@@ -263,7 +328,8 @@ def execute_job(job, request, output, timeout):
         command.append('--anonymous')
     origins = inherited_origin_cooldowns()
     collect_origin_cooldowns({'origin_cooldowns': job.get('origin_cooldowns', {})}, origins)
-    child_env = dict(os.environ, IPSE_ORIGIN_COOLDOWNS=json.dumps(origins))
+    # Unbuffered, so that a job stopped at its time limit still leaves its output in the log.
+    child_env = dict(os.environ, IPSE_ORIGIN_COOLDOWNS=json.dumps(origins), PYTHONUNBUFFERED='1')
     # One job that cannot start, or whose child leaves unusable evidence, fails
     # alone: the batch goes on, and a resume retries it like any other failure.
     try:
@@ -402,14 +468,13 @@ def _run_locked(parser, args, explicit, stack):
             stack.enter_context(batch_lock(manifest))
         report = validate_saved_batch(json.loads(manifest.read_text(encoding='utf-8')), SOURCES)
         request = report['request']
+        relocate(report, manifest, Path(args.output_dir).resolve() if args.output_dir else None, parser)
         for format, saved in (request.get('export_paths') or {}).items():
             # A manifest is data: it may not direct writes to arbitrary files.
             target, suffix = Path(saved).resolve(), '.bib' if format == 'bibtex' else '.' + format
             if target.parent != manifest.parent or target.suffix.lower() != suffix or target == manifest:
                 raise InvalidBatch(f'Invalid batch manifest: request.export_paths must name {suffix} files beside the manifest')
         output = Path(report['output_dir'])
-        if args.output_dir and Path(args.output_dir).resolve() != output:
-            parser.error('Resume must use the original output directory')
     else:
         if not (args.query or args.doi or args.doi_list):
             parser.error('Choose --query, --doi, --doi-list, or --resume')

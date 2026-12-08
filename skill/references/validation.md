@@ -287,7 +287,15 @@ The 41 real PDFs from the live checks still all verify offline after these chang
 
 The Windows CI run on Python 3.12.10 then failed one timing test. Title cleanup took 3.3 s on 20,000 unterminated `<!--x>` openings, against 0.01 s on Python 3.12.14, because the HTML parser in older Python versions rescans the rest of the input for each opening. An unterminated comment or CDATA opening is now escaped as text before parsing, so the result and the running time no longer depend on the Python version.
 
-Still open: a decision on the browser-impersonation routes (owner's decision); lower-priority items from the first review's A3 list, such as POST requests ignoring `Retry-After`, `--resume` after moving a results folder, partial stdout of a timed-out job, and single-page scraping in some providers; titles hyphenated across a line break are not matched.
+The lower-priority items left open were then repaired, with tests in `test_release_228_pending.py`; each test failed on the earlier code:
+
+- A timed-out job's log was empty. Children wrote through a block buffer that was lost when the tree was stopped; they now run unbuffered.
+- `--resume` after moving a batch folder stopped with "Invalid batch manifest", because saved paths are absolute. A folder moved as a whole now resumes where it is, and an output folder kept apart is named with `--output-dir` once it has moved. Paths are rebased only when the old folder no longer exists, so a manifest that names exports in another existing folder is still refused; the first version of this repair broke that rule, and also took an 8.3 short spelling of the same folder for a move, and the existing tests caught both.
+- Scrapling search modes read one results page and returned fewer rows than requested without saying so. They now report the shortfall in `provider_evidence.first_page_only`; further pages are not fetched, to keep requests to publisher sites low.
+- IEEE's keyless search is a POST and ignored `Retry-After`. It now follows the GET retry and deadline rules.
+- A title word broken with a hyphen at a line end ("dis-" + "tillation") did not match. Both the joined and the split readings are now tried; a soft hyphen is never part of a word.
+
+Owner's decision: the browser-impersonation routes (Scrapling and `curl_cffi`) stay. Scrapling 0.5.3 keeps every API these routes use; an upgrade from the tested 0.4.12 also needs newer `curl_cffi`, Playwright and Patchright and is left to a later version with its own verification. Cloudflare challenge solving stays off.
 
 Known limitations: free text containing spaces, such as `see token=… here`, is not masked unless it holds a configured value or a URL; PDF text extraction can separate accents from letters (`Milicˇic´`), so an accented first author may not be matched and identity then relies on the DOI and title.
 

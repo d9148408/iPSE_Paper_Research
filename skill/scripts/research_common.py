@@ -301,8 +301,30 @@ def validate_count(function):
                 limit = 100
             if limit and count > limit:
                 raise ResearchError(f'count exceeds supported maximum {limit}')
-        return function(*args, **kwargs)
+        result = function(*args, **kwargs)
+        if function.__name__ == 'search_scrapling' and function.__module__ != 'gscholar_search':
+            _note_first_page(result, count)
+        return result
     return wrapped
+
+
+def _note_first_page(result, count):
+    """Scrapling search routes read one results page; say so when it held fewer than asked.
+
+    Following further pages would multiply requests to publisher sites, so a
+    short list is reported instead. The site may simply have fewer matches.
+    """
+    rows = result.get('results') if isinstance(result, dict) else result
+    if not count or not isinstance(rows, list) or len(rows) >= count:
+        return
+    note = {'requested': count, 'returned': len(rows),
+            'reason': 'Scrapling mode reads the first results page only; more matches may exist. '
+                      'Use the API mode for a longer list.'}
+    print(f"  ℹ️  Scrapling：第一個結果頁只取得 {len(rows)} / {count} 筆"
+          f"（Scrapling reads the first results page only）")
+    from research_cli import STATE
+    if STATE:
+        STATE.setdefault('provider_evidence', {})['first_page_only'] = note
 
 
 def validate_cli(parser, args, module):
@@ -536,7 +558,7 @@ def safe_session_get(session, url, **kwargs):
 
 
 def _retry_request(requester, url, **kwargs):
-    """Bounded GET retries; never shorten a provider's Retry-After."""
+    """Bounded retries of a read request; never shorten a provider's Retry-After."""
     kwargs.setdefault('stream', True)
     kwargs.setdefault('timeout', 30)
     enforce_origin_deadline(url)
@@ -590,9 +612,9 @@ def safe_get(*args, **kwargs):
 
 
 def safe_post(*args, **kwargs):
+    # Only read-only search queries are posted, so they may be retried like GET.
     try:
-        kwargs.setdefault('stream', True)
-        return SafeResponse(redirect_request(requests.post, *args, **kwargs))
+        return _retry_request(requests.post, *args, **kwargs)
     except requests.RequestException as error:
         raise type(error)(safe_error(error)) from None
 
