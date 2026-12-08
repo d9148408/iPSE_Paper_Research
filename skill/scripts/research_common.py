@@ -178,6 +178,23 @@ class SafeResponse:
         self._response.close()
 
 
+def oa_locations(data):
+    """Unpaywall locations that are objects, with text-only URL fields.
+
+    "oa_locations": null, a non-object entry or a non-text URL is skipped,
+    so that one malformed location cannot end a batch.
+    """
+    raw = [data.get('best_oa_location'), *(data.get('oa_locations') or [])] if isinstance(data, dict) else []
+    found = []
+    for location in raw:
+        if not isinstance(location, dict):
+            continue
+        location = {key: value for key, value in location.items()
+                    if not key.startswith('url') or isinstance(value, str)}
+        found.append(location)
+    return found
+
+
 def metadata_object(payload, *path):
     value = payload
     for key in path:
@@ -444,6 +461,12 @@ def redirect_request(requester, url, **kwargs):
         if hop == 10:
             response.close()
             raise ResearchError('Too many redirects')
+        # Header values arrive decoded as Latin-1; a server that sends a raw
+        # UTF-8 path would otherwise be percent-encoded twice (as requests does).
+        try:
+            location = location.encode('latin-1').decode('utf-8')
+        except UnicodeError:
+            pass
         next_url = urljoin(url, location)
         if urlsplit(next_url).scheme not in {'http', 'https'} or urlsplit(next_url).username:
             response.close()
@@ -604,13 +627,16 @@ def pdf_path(output_dir: Path, title: str, identity: str) -> Path:
     identity = str(identity).strip()
     digest = sha256(identity.encode()).hexdigest()[:16]
     display_identity = safe_error(identity)
+    # The whole title is the identity evidence; the file name uses a shortened,
+    # file-safe copy ("Bridges_ Reformulating…Recog") that would not match it.
+    full_title = str(title or '').strip()
     title = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "_", safe_error(title or "paper")).strip(" .")[:65]
     # Most file systems allow 255 bytes per name and the sidecar adds ".json";
     # cap by UTF-8 bytes so that CJK titles leave room for the rest of the name.
     title = title.encode('utf-8')[:120].decode('utf-8', 'ignore').strip(" .") or "paper"
     tag = re.sub(r"[^\w.-]+", "_", display_identity, flags=re.UNICODE)[:35].strip(" ._") or "article"
     path = Path(output_dir) / f"{title}__{tag}-{digest}.pdf"
-    expected = {'title': title, 'identity': identity}
+    expected = {'title': full_title, 'identity': identity}
     _PDF_EXPECTED[str(path)] = expected
     # Titles are display metadata, while the exact identifier defines the work.
     # Discover older names only in this directory; no persistent index or rename
@@ -1167,7 +1193,7 @@ def download_oa_fallback(doi: str, title: str, output_dir: Path) -> bool:
         require_doi(doi, data.get("doi"))
         if not data.get("is_oa"):
             return False
-        locations = [data.get("best_oa_location") or {}, *(data.get("oa_locations") or [])]
+        locations = oa_locations(data)
         pmc_ids = set()
         for location in locations:
             for field in ("url_for_pdf", "url_for_landing_page", "url"):

@@ -46,17 +46,33 @@ def search_arxiv_lib(query: str, count: int = 10, category: str = None,
 
 # ── Mode 2: ArXiv Atom API（無需套件）──────────────────────────────────────
 
+def arxiv_terms(query: str) -> str:
+    """Every word of a plain query is searched in all fields.
+
+    "all:deep learning" applies all: to "deep" only, and the bare word then
+    escapes a category filter. A query written in arXiv syntax (field:value,
+    AND/OR/ANDNOT, parentheses) is kept as written, grouped.
+    """
+    query = (query or "").strip()
+    if not query:
+        return ""
+    if re.search(r'(?<!\S)(?:AND|OR|ANDNOT)(?!\S)|(?<![\w-])(?:ti|au|abs|co|jr|cat|rn|id|all):\S', query):
+        return f"({query})"
+    words = [word.strip("()").lstrip("-") for word in re.findall(r'"[^"]+"|[^\s"]+', query)]
+    return " AND ".join(f"all:{word}" for word in words if word.strip('"'))
+
+
 @validate_count
 def search_arxiv_api(query: str, count: int = 10, category: str = None,
                      year: int = None, sort_by: str = "relevance") -> dict:
     """使用 ArXiv Atom XML API 搜尋（不使用 arxiv 套件）。"""
     import xml.etree.ElementTree as ET
 
-    q = query
+    terms = arxiv_terms(query)
     if category:
-        q = f"cat:{category}" + (f" AND all:{query}" if query else "")
+        q = f"cat:{category}" + (f" AND {terms}" if terms else "")
     else:
-        q = f"all:{query}"
+        q = terms
 
     if year:
         q = f"({q}) AND submittedDate:[{year}01010000 TO {year}12312359]"
@@ -159,7 +175,9 @@ def search_scrapling(query: str, count: int = 10, category: str = None,
         return {"total": 0, "results": []}
 
     results = []
-    for item in list(items)[:count]:
+    for item in list(items):
+        if len(results) >= count:
+            break
         # 標題
         title_el = item.css('p.title') or item.css('.title')
         title    = selector_text(title_el, "N/A")

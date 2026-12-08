@@ -67,7 +67,7 @@ def crossref_record(item):
             pdf_links.append(location)
     return {'title':record_title, 'authors':author_names, 'authors_complete':complete,
         'year':year, 'doi':doi, 'journal':text(journals, markup=True),
-        'abstract':text(metadata.field(item, 'abstract', str, ''), markup=True),
+        'abstract':metadata.abstract_text(metadata.field(item, 'abstract', str, '')),
         'url':url(metadata.field(item, 'URL', str, '')) or ('https://doi.org/'+doi if doi else ''),
         'volume':metadata.field(item, 'volume', str, ''),
         'issue':metadata.field(item, 'issue', str, ''), 'pages':metadata.field(item, 'page', str, ''),
@@ -110,7 +110,8 @@ def openalex_record(item):
     primary = object_field(item,'primary_location')
     oa = object_field(item,'best_oa_location')
     biblio = object_field(item,'biblio')
-    return {'title':text(item.get('title') or item.get('display_name')), 'authors':authors,
+    # OpenAlex titles carry <i>, <sub> and similar markup.
+    return {'title':text(item.get('title') or item.get('display_name'), markup=True), 'authors':authors,
         'authors_complete':bool(authors) and len(authors) == len(authorships)
                            and not item.get('is_authors_truncated',False),
         'year':item.get('publication_year'), 'doi':normalize_doi(item.get('doi') or ids.get('doi')),

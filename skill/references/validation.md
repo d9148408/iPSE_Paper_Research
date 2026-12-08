@@ -261,7 +261,31 @@ The 41 real PDFs from the live checks were replayed offline after these changes:
 
 Kept as a limitation: initials never replace a full name (`Smith J` need not be John Smith; the 2.2.2 rule). So when an incomplete list of full names arrives before a complete list of initials, the full names are kept, the conflict is recorded, and the result depends on job order.
 
-Still open from these reviews: title matching without word boundaries (`Part I` accepts `Part II`); a citing paper reported as verified when it quotes the expected title in its text and contains the surname as a word (a surname such as `An`); BibTeX escaping, damaged abstracts, ScienceDirect merged authors, arXiv/CORE/Springer query building, Scopus sort, ACL stopwords, non-JSON 200 replies and non-ASCII redirects from the first review; and a decision on the browser-impersonation routes.
+The items these reviews had left open were then repaired; tests are in `test_release_228_open.py` (synthetic fixtures only).
+
+- PDF identity: titles match whole words only (`Part I` no longer accepts `Part II`). Without a DOI or arXiv ID, a PDF is verified only when the title and the first author both stand in page 1's heading, before the abstract or first section, so a paper that quotes the title in its body and contains the surname as an ordinary word (`An`) stays `needs_review`. "Comment on" and "Reply to" pieces are notices.
+- Exports: BibTeX keeps DOIs and URLs verbatim (no `\_` or `\%`), braces corporate authors containing "and", and makes keys unique. A record with an arXiv ID and a journal DOI is no longer marked `preprint`.
+- Text: Springer abstracts keep `k<1 and Re>2000`, decode entities and separate paragraphs; Crossref abstracts in discovery search lose element tags; OpenAlex titles lose `<i>`/`<sub>` markup. ScienceDirect rows list each author instead of one merged name.
+- Queries: arXiv searches every word of a plain query in all fields (`all:deep AND all:learning`), so a category filter applies to all of it; arXiv syntax is kept as written. CORE and Springer group an `OR` query before adding the year. Scopus `--sort date` sends `coverDate`, which Elsevier's Scopus Search API documentation lists as a sort field (descending by default). ACL ignores stopwords when matching titles. arXiv Scrapling filters by year before taking the requested number.
+- Stability: null or malformed Unpaywall OA locations are skipped; a 200 reply that is not JSON was already reported per DOI and is now tested. One malformed Springer or Scopus record keeps the others (recorded, nonzero exit). A redirect whose `Location` is raw UTF-8 is encoded once. An IEEE search that returns no `articles` field is an empty result. `package` refuses `run-`, `batch-` and `catalog-` files left in the skill folder.
+
+An independent review of these repairs found five regressions on synthetic input, all repaired with tests:
+- A title wrapped onto a line beginning "Comments on" or "Reply to" was taken for a notice.
+- A title line beginning "Abstract", "Keyword" or "Background" ended the page heading inside the title.
+- A footnote mark glued to the title's last word (`Recognition¹`) broke the whole-word match.
+- Escaped comparisons (`T&lt;Tc and P&gt;Pc`) were deleted from abstracts.
+- ScienceDirect dropped an author whose name contains another's (`Xin Liu` beside `Xin Li`).
+
+In the same pass:
+- arXiv queries with parentheses or a leading `-` stay plain words.
+- "Commentary:" and "Response to:" pieces are notices.
+- A brace in a BibTeX title stays balanced.
+- A short cover page with no abstract or section heading lets page 2's heading count.
+- `pdf_path` passes the full title, not its shortened file-name copy, as identity evidence.
+
+The 41 real PDFs from the live checks still all verify offline after these changes.
+
+Still open: a decision on the browser-impersonation routes (owner's decision); lower-priority items from the first review's A3 list, such as POST requests ignoring `Retry-After`, `--resume` after moving a results folder, partial stdout of a timed-out job, and single-page scraping in some providers; titles hyphenated across a line break are not matched.
 
 Known limitations: free text containing spaces, such as `see token=… here`, is not masked unless it holds a configured value or a URL; PDF text extraction can separate accents from letters (`Milicˇic´`), so an accented first author may not be matched and identity then relies on the DOI and title.
 

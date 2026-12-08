@@ -164,7 +164,9 @@ _ABOUT_THIS_ARTICLE = re.compile(
 
 _NOTICE_HEADING = re.compile(
     r'(?:(?:author|publisher)(?:\s*[\'’]s)?\s+correction|correction|erratum|corrigendum|addendum|'
-    r'retraction(?:\s+note)?|(?:editorial\s+)?expression\s+of\s+concern)(?:\s+(?:to|of|for))?\s*(?::.*)?', re.I)
+    r'retraction(?:\s+note)?|(?:editorial\s+)?expression\s+of\s+concern)(?:\s+(?:to|of|for))?\s*(?::.*)?'
+    # A comment or reply quotes the title it discusses: "Comment on '...'".
+    r'|(?:comments?\s+on|(?:authors?[\'’]?\s+)?reply\s+to)\b.*|(?:commentary|response\s+to)\s*:.*', re.I)
 
 
 def notice_heading(first, title=''):
@@ -180,6 +182,9 @@ def notice_heading(first, title=''):
         if _BODY_HEADING.fullmatch(line):
             return False
         if _NOTICE_HEADING.fullmatch(line):
+            # "Towards ... / Comments on Source Code" is the title wrapping.
+            if title and contains_words(title, normalize_text(line)):
+                continue
             label = normalize_text(re.split(r'[:\s]', line, maxsplit=1)[0])
             return not (title and title.split()[:1] == label.split()[:1])
     return False
@@ -355,6 +360,38 @@ def _author_tokens(name):
     return tokens[split:] + tokens[:split]
 
 
+# Where page 1's own heading ends: the abstract, introduction or keywords.
+_HEADER_END = re.compile(r'^\s*(?:(?:\d+(?:\.\d+)*|[IVX]+)[.)]?\s+)?(?:abstract|introduction|summary|keywords?'
+                         r'|background|a b s t r a c t|a r t i c l e\s+i n f o)(?![\w-]).*$', re.I | re.M)
+
+
+def header_text(first, title=''):
+    """Page 1 before the abstract or first section: title, authors, masthead.
+
+    A citing paper names the expected title in its body or references, and its
+    text contains many words that are also surnames ("An", "Long").
+    """
+    for end in _HEADER_END.finditer(first):
+        words = normalize_text(end[0])
+        # "Cross-lingual Transfer for / Abstract Meaning Representation" wraps the title.
+        if title and len(words.split()) > 1 and contains_words(title, words):
+            continue
+        return first[:end.start()] if end.start() > 0 else first[:2500]
+    return first[:2500]
+
+
+def contains_words(text, phrase, mark=False):
+    """Whole-word phrase match on normalized text: "Part I" is not "Part II".
+
+    mark=True also accepts a footnote number glued to the last word.
+    """
+    if not phrase:
+        return False
+    if not mark:
+        return f' {phrase} ' in f' {text} '
+    return bool(re.search(r'(?:^| )' + re.escape(phrase) + r'\d{0,2}(?: |$)', text))
+
+
 def article_evidence(data, expected):
     texts, pages = read_pdf(data, _leading_text)
     text = '\n'.join(texts)
@@ -367,7 +404,13 @@ def article_evidence(data, expected):
     dois = doi_tokens(first, wanted_doi)
     # NFKC folds ligatures (ﬁ) and composes accents on both sides.
     title = normalize_text(unicodedata.normalize('NFKC', str(expected.get('title') or '')))
-    title_match = len(title) >= 15 and title in normalize_text(unicodedata.normalize('NFKC', identity_text))
+    title_match = len(title) >= 15 and contains_words(normalize_text(unicodedata.normalize('NFKC', identity_text)), title, True)
+    header = header_text(identity_first, title)
+    # A short page 1 without an abstract or section heading is a cover page
+    # (repository, publisher); the article's own heading then opens page 2.
+    if len(texts) > 1 and len(normalize_text(identity_first)) < 600 and not _HEADER_END.search(identity_first):
+        header += '\n' + header_text(article_text(texts[1]), title)
+    header_title = title_match and contains_words(normalize_text(unicodedata.normalize('NFKC', header)), title, True)
     authors = expected.get('authors') or []
     if isinstance(authors, str):
         authors = [authors.split(',')[0]]
@@ -382,13 +425,18 @@ def article_evidence(data, expected):
         # after normalization so line wrapping and punctuation behave alike.
         author_text = author_text.replace(author_title, ' ')
     author_match = bool(surname and surname in author_text.split())
+    header_words = normalize_text(unicodedata.normalize('NFC', header))
+    if len(author_title) >= 15:
+        header_words = header_words.replace(author_title, ' ')
+    header_author = bool(surname and surname in header_words.split())
     # An affiliation number is often glued to the surname ("Yuxiang Cai1").
     # Accept that only after the whole name with its given name spelled out:
     # "a Li2 anode" must not stand for an author "A. Li".
     # The length bound keeps the optional initials below from backtracking.
-    if not author_match and len(tokens) > 1 and 1 < len(names) <= 8 and len(names[0]) > 1:
-        glued = r' (?:\w )?'.join(map(re.escape, names)) + r'[0-9¹²³⁰⁴-⁹]{1,3}'
-        author_match = bool(re.search(r'\b' + glued + r'\b', author_text))
+    if len(tokens) > 1 and 1 < len(names) <= 8 and len(names[0]) > 1:
+        glued = r'\b' + r' (?:\w )?'.join(map(re.escape, names)) + r'[0-9¹²³⁰⁴-⁹]{1,3}\b'
+        author_match = author_match or bool(re.search(glued, author_text))
+        header_author = header_author or bool(re.search(glued, header_words))
     supplement = supplement_heading(first, title)
     notice = not supplement and notice_heading(first, title)
     arxiv = str(expected.get('arxiv_id') or '')
@@ -410,7 +458,10 @@ def article_evidence(data, expected):
                                        for value in primary_dois))
     mismatch = mismatch or bool(arxiv and primary_arxiv and not arxiv_match)
     strong_doi = doi_match and (title_match or author_match or (not title and wanted_doi in primary_dois))
-    status = 'identity_mismatch' if mismatch else 'identity_verified' if (strong_doi or arxiv_match or (title_match and author_match)) and not (supplement or notice) else 'needs_review'
+    # Without an identifier, title and author must both stand in page 1's own
+    # heading; a citing paper repeats them only in its body or references.
+    named = header_title and header_author
+    status = 'identity_mismatch' if mismatch else 'identity_verified' if (strong_doi or arxiv_match or named) and not (supplement or notice) else 'needs_review'
     kind = 'supplement' if supplement else 'notice' if notice else 'article_candidate'
     return {'structure': 'valid', 'identity_status': status, 'document_kind': kind,
             'doi_match': doi_match, 'arxiv_match': arxiv_match, 'title_match': title_match,

@@ -26,6 +26,9 @@ def package_files(root):
         allowed = (str(relative) == 'SKILL.md' or relative.parts[0] in {'scripts', 'references', 'agents', 'tests'})
         if not allowed or path.suffix not in {'.py', '.md', '.txt', '.json', '.yaml', '.env'}:
             raise ValueError('Unexpected package file: ' + str(relative))
+        # Run evidence holds queries and home-folder paths; it never ships.
+        if path.suffix == '.json' and re.fullmatch(r'(?:run|batch|catalog)-.+\.json', path.name):
+            raise ValueError('Run evidence cannot enter package; remove it: ' + str(relative))
         if path.suffix == '.env' and relative.as_posix() != 'references/env-template.env':
             raise ValueError('Private environment file cannot enter package')
         text = path.read_text(encoding='utf-8')

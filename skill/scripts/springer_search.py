@@ -29,7 +29,7 @@ API Keys（在專用 .env 設定）：
     - 實際限額依 API 方案與服務端回應為準
 """
 
-from provider_metadata import items as metadata_items, parse_items, crossref_record
+from provider_metadata import items as metadata_items, parse_items, crossref_record, abstract_text as _markup_text
 from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_records import display_authors, normalize_text
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
@@ -99,13 +99,26 @@ def search_crossref(query: str, count: int = 10,
     return {"total": total, "results": results}
 
 
+def _text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _creators(rec):
+    """(creator slots, names); null or non-object slots count as unnamed."""
+    creators = rec.get("creators")
+    creators = creators if isinstance(creators, list) else []
+    names = [_text(c.get("creator")) for c in creators if isinstance(c, dict)]
+    return creators, [name for name in names if name]
+
+
 def _abstract_text(raw):
     """Springer abstracts may be text or {"h1": "Abstract", "p": ...}."""
     if isinstance(raw, dict):
         raw = raw.get("p", "")
     if isinstance(raw, list):
         raw = " ".join(str(x) for x in raw)
-    return re.sub(r"<[^>]+>", "", str(raw or "")).strip()
+    # Element tags only: "k<1 and Re>2000" is text, and entities are decoded.
+    return _markup_text(str(raw or ""))
 
 
 def _parse_crossref_item(item):
@@ -193,7 +206,9 @@ def _springer_records(url: str, api_key: str, label: str,
         while len(found) < count:
             size = _SPRINGER_PAGE if ranked else min(count - len(found), _SPRINGER_PAGE)
             try:
-                records, stage_total = _springer_page(url, api_key, label, stage + dates, size, start)
+                # Group an OR/NOT query so the date range limits all of it.
+                grouped = f"({stage})" if dates and re.search(r'(?<!\S)(?:OR|NOT)(?!\S)', stage) else stage
+                records, stage_total = _springer_page(url, api_key, label, grouped + dates, size, start)
             except RECOVERABLE_ERRORS as error:
                 if not (chosen or found):
                     raise
@@ -236,11 +251,9 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
         SPRINGER_OA_URL, SPRINGER_OA_API_KEY or SPRINGER_API_KEY,
         "OA API", query, count, year)
 
-    results = []
-    for rec in records:
-        creators = rec.get("creators", [])
-        authors = [c["creator"] for c in creators if c.get("creator")]
-        doi = rec.get("doi", "")
+    def parse(rec):
+        creators, authors = _creators(rec)
+        doi = _text(rec.get("doi"))
 
         # OA API 提供 openAccessType 與直連 URL
         oa_type  = rec.get("openAccessType", "")
@@ -248,7 +261,7 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
 
         abstract_text = _abstract_text(rec.get("abstract", ""))
 
-        results.append({
+        return {
             "title":        rec.get("title", "N/A"),
             "authors":      authors,
             "authors_complete": bool(authors) and len(authors) == len(creators),
@@ -263,7 +276,9 @@ def search_springer_oa(query: str, count: int = 10, year: int = None) -> dict:
             "abstract":     abstract_text,
             "pdf_link":     pdf_link,
             "springer_url": html_url or (f"https://link.springer.com/article/{doi_path(doi)}" if doi else ""),
-        })
+        }
+    # One malformed record keeps the others (recorded, run exits nonzero).
+    results = parse_items(records, parse, "springer_search")
     return {"total": total, "results": results, "incomplete": incomplete}
 
 
@@ -279,13 +294,11 @@ def search_springer_api(query: str, count: int = 10, year: int = None) -> dict:
         SPRINGER_META_URL, SPRINGER_META_API_KEY or SPRINGER_API_KEY,
         "Meta API", query, count, year)
 
-    results = []
-    for rec in records:
-        creators = rec.get("creators", [])
-        authors = [c["creator"] for c in creators if c.get("creator")]
-        doi = rec.get("doi", "")
+    def parse(rec):
+        creators, authors = _creators(rec)
+        doi = _text(rec.get("doi"))
         pdf_link, html_url = _springer_links(rec)
-        results.append({
+        return {
             "title":        rec.get("title", "N/A"),
             "authors":      authors,
             "authors_complete": bool(authors) and len(authors) == len(creators),
@@ -300,7 +313,8 @@ def search_springer_api(query: str, count: int = 10, year: int = None) -> dict:
                              else _abstract_text(rec.get("abstract"))),
             "pdf_link":     pdf_link,
             "springer_url": html_url or (f"https://link.springer.com/article/{doi_path(doi)}" if doi else ""),
-        })
+        }
+    results = parse_items(records, parse, "springer_search")
     return {"total": total, "results": results, "incomplete": incomplete}
 
 

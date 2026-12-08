@@ -16,6 +16,7 @@ Elsevier Scopus & ScienceDirect 搜尋與下載工具
 
 from research_cli import add_common_arguments, configure_common, capture_records
 from research_common import selector_text
+from provider_metadata import items as metadata_items, parse_items, title as metadata_title
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
 import os
@@ -97,7 +98,8 @@ def search_scopus(query: str, count: int = 10, start: int = 0, sort: str = "rele
         "query": query,
         "count": min(count, 25),
         "start": start,
-        "sort":  sort,
+        # Scopus names the publication date field coverDate (descending by default).
+        "sort":  {"date": "coverDate"}.get(sort, sort),
         "field": ("dc:title,dc:creator,prism:doi,prism:publicationName,"
                   "prism:coverDate,citedby-count,prism:aggregationType,"
                   "dc:description,openaccess,prism:issn"),
@@ -109,18 +111,17 @@ def search_scopus(query: str, count: int = 10, start: int = 0, sort: str = "rele
         raise ResearchError("Scopus response is missing search-results")
     data    = envelope["search-results"]
     total   = data.get("opensearch:totalResults", "?")
-    entries = metadata_records(data, "entry")
-    if str(total) == "0" and all(not entry.get("error") or entry["error"] == "Result set was empty" for entry in entries):
+    entries = metadata_items(data, "entry")
+    objects = [entry for entry in entries if isinstance(entry, dict)]
+    if str(total) == "0" and all(not entry.get("error") or entry["error"] == "Result set was empty" for entry in objects):
         return {"total": total, "results": []}
-    if any(entry.get("error") for entry in entries):
+    if any(entry.get("error") for entry in objects):
         raise ResearchError("Scopus returned an error entry")
-    if any(not entry.get("dc:title") for entry in entries):
-        raise ResearchError("Scopus result is missing required title")
 
-    results = []
-    for e in entries:
-        doi = e.get("prism:doi", "")
-        results.append({
+    def parse(e):
+        metadata_title(e, "dc:title")  # an untitled entry is recorded, not exported
+        doi = e.get("prism:doi") if isinstance(e.get("prism:doi"), str) else ""
+        return {
             "title":       e.get("dc:title", "N/A"),
             "author":      e.get("dc:creator", "N/A"),
             "authors":     [e["dc:creator"]] if e.get("dc:creator") else [],
@@ -134,7 +135,9 @@ def search_scopus(query: str, count: int = 10, start: int = 0, sort: str = "rele
             "type":        e.get("prism:aggregationType", "N/A"),
             "abstract":    e.get("dc:description", ""),
             "elsevier":    is_elsevier_doi(doi),
-        })
+        }
+    # One malformed entry keeps the others (recorded, run exits nonzero).
+    results = parse_items(entries, parse, "elsevier_search")
     return {"total": total, "results": results}
 
 
@@ -272,10 +275,12 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             doi = ""  # PII is not a DOI; retain the publisher identifier below.
 
         # 作者
-        authors_el = item.css('[class*="author"]') or item.css('.Authors')
-        authors    = re.sub(r'\s+', ' ',
-                    " ".join(t.strip() for t in (authors_el.css('::text').getall() or []))
-                    ).strip() if authors_el else "N/A"
+        author_nodes = item.css('.Authors li') or item.css('span.author') or item.css('[class*="author"]')
+        names = [name for name in (selector_text([node]) for node in author_nodes) if name]
+        # A matched container repeats the names of the elements inside it;
+        # "Xin Liu" containing "Xin Li" is another author, not a container.
+        names = [name for name in names if sum(other != name and other in name for other in names) < 2]
+        authors = ", ".join(names) if names else "N/A"
 
         # 期刊 / 年份
         meta_el  = item.css('[class*="srctitle-date-fields"]') or item.css('.srctitle-date-fields')
@@ -301,6 +306,8 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
         results.append({
             "title":       title,
             "author":      authors,
+            "authors":     names,
+            "authors_complete": bool(names) and not re.search(r"et al|…", authors),
             "journal":     journal,
             "date":        pub_year,
             "doi":         doi,

@@ -102,8 +102,8 @@ def search_core(query: str, count: int = 10, year: int = None) -> dict:
     - 此工具最多擷取 100 筆，以 limit/offset 分頁。
     """
     q = query
-    if year:
-        q += f" AND yearPublished:{year}"
+    if year:  # grouped, so "a OR b" is limited to the year as a whole
+        q = f"({query}) AND yearPublished:{year}"
 
     target = min(count, 100)   # 官方文件 max 100 per request
     page_size = lambda: min(target, 25) if _keyed() else min(target, 10)

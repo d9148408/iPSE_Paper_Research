@@ -156,6 +156,10 @@ def parse_paper_detail(paper_id: str) -> dict | None:
         raise ResearchError('ACL article detail failed: ' + safe_error(e)) from None
 
 
+_STOPWORDS = frozenset("a an and are as at be by for from in into is it of on or the their this to via "
+                       "with without using based towards toward".split())
+
+
 @validate_count
 def search_papers(query: str, count: int = 10,
                   venue: str = None, year: int = None) -> dict:
@@ -165,7 +169,9 @@ def search_papers(query: str, count: int = 10,
     2. 僅對命中論文取詳情頁（抓摘要/作者等）
     """
     query_lower = query.lower()
-    query_terms = query_lower.split()
+    # Words, without quotes; "of", "the" and similar would match every title.
+    words = re.findall(r"[\w][\w+\-.]*", query_lower)
+    query_terms = [w for w in words if w not in _STOPWORDS] or words
 
     def title_match(title: str) -> bool:
         tl = title.lower()

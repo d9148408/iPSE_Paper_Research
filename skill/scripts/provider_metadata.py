@@ -122,8 +122,11 @@ def plain_text(value):
 def abstract_text(value):
     """Abstract text: JATS/MathML handled as in titles, then any remaining
     element tags (<xref>, <ext-link>, <p>) removed. "p<0.05" is kept."""
-    text = plain_text(value)
-    return ' '.join(re.sub(r'</?[A-Za-z][\w:.\-]*(?:\s[^<>]*)?/?>', ' ', text).split())
+    # "T&lt;Tc and P&gt;Pc" is text: keep escaped signs apart from real tags.
+    value = re.sub(r'(?i)&(?:lt|#0*60|#x0*3c);', '\ue000', value)
+    value = re.sub(r'(?i)&(?:gt|#0*62|#x0*3e);', '\ue001', value)
+    text = re.sub(r'</?[A-Za-z][\w:.\-]*(?:\s[^<>]*)?/?>', ' ', plain_text(value))
+    return ' '.join(text.replace('\ue000', '<').replace('\ue001', '>').split())
 
 
 def items(payload, *path):

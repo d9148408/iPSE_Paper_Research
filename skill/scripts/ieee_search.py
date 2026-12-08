@@ -165,7 +165,8 @@ def search_ieee_api(query: str, count: int = 10, start: int = 1) -> dict:
     r.raise_for_status()
     data    = metadata_object(r.json())
     total   = data.get("total_records", 0)
-    entries = metadata_items(data, "articles")
+    # A search without matches may leave out "articles" altogether.
+    entries = [] if "articles" not in data and str(total) == "0" else metadata_items(data, "articles")
     results = parse_items(entries, _parse_ieee_api_item, "ieee_search")
     return {"total": total, "results": results}
 

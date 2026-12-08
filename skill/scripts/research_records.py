@@ -92,7 +92,8 @@ def normalize_record(row, source):
         'ieee': row.get('article_id') if provider == 'ieee' else None,
         'pii': row.get('pii') if provider == 'elsevier' else None}.items() if v}
     version = publication_version(row.get('publication_version') or row.get('version'))
-    if arxiv and version == 'unknown':
+    doi = normalize_doi(row.get('doi'))
+    if arxiv and version == 'unknown' and (not doi or doi.startswith('10.48550/')):
         version = 'preprint'
     title = '' if is_placeholder(row.get('title')) else str(row.get('title') or '')
     venue = next((value for value in (row.get('venue'), row.get('journal')) if value and not is_placeholder(value)), '')
@@ -279,15 +280,29 @@ def export_records(records, format):
         return '\n'.join(items)
     if format == 'bibtex':
         def tex(value):
-            mapping = {'\\': r'\textbackslash{}', '{': r'\{', '}': r'\}', '%': r'\%', '&': r'\&',
+            # \{ still counts toward BibTeX's brace balance; these do not unbalance it.
+            mapping = {'\\': r'\textbackslash{}', '{': r'\textbraceleft{}', '}': r'\textbraceright{}', '%': r'\%', '&': r'\&',
                        '_': r'\_', '#': r'\#', '$': r'\$', '^': r'\textasciicircum{}', '~': r'\textasciitilde{}'}
             return ''.join(mapping.get(c, c) for c in clean(value))
-        items = []
+        def verbatim(value):
+            # DOI and URL fields are read verbatim by BibTeX styles: escaping
+            # "_" or "%" would change the identifier. Only braces and
+            # backslashes, which BibTeX cannot carry, are percent-encoded.
+            return clean(value).replace('\\', '%5C').replace('{', '%7B').replace('}', '%7D')
+
+        def person(name):
+            # "Food and Drug Administration" is one author, not two.
+            return '{' + tex(name) + '}' if re.search(r'\sand\s', name, re.I) else tex(name)
+
+        items, used = [], {}
         for r in records:
             key = 'ipse' + hashlib.sha256(json.dumps([r['identifiers'], r['title']], sort_keys=True).encode()).hexdigest()[:12]
-            fields = {'title': r['title'], 'author': ' and '.join(r['authors']), 'year': r['year'],
-                      'doi': r['identifiers'].get('doi'), 'journal': r['venue'], 'url': r['url'],
-                      'note': 'Version: ' + r['publication_version']}
-            items.append(('@misc{' if r['kind'] == 'repository' else '@article{') + key + ',\n' + ',\n'.join('  ' + k + ' = {' + tex(v) + '}' for k, v in fields.items() if v) + '\n}\n')
+            used[key] = used.get(key, 0) + 1
+            key += '' if used[key] == 1 else chr(ord('a') + (used[key] - 2) % 26) + str((used[key] - 2) // 26 or '')
+            fields = {'title': tex(r['title']), 'author': ' and '.join(person(a) for a in r['authors']),
+                      'year': tex(r['year']), 'doi': verbatim(r['identifiers'].get('doi')),
+                      'journal': tex(r['venue']), 'url': verbatim(r['url']),
+                      'note': tex('Version: ' + r['publication_version'])}
+            items.append(('@misc{' if r['kind'] == 'repository' else '@article{') + key + ',\n' + ',\n'.join('  ' + k + ' = {' + v + '}' for k, v in fields.items() if v) + '\n}\n')
         return '\n'.join(items)
     raise ValueError('Unsupported export format: ' + format)

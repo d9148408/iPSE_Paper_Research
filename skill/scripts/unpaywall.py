@@ -103,7 +103,8 @@ def query_unpaywall(doi: str) -> dict | None:
         require_doi(doi, d.get("doi"))
 
         # 收集所有有直接 PDF URL 的位置
-        all_locs = d.get("oa_locations", [])
+        from research_common import oa_locations
+        all_locs = oa_locations({"oa_locations": d.get("oa_locations")})
         from research_records import publication_version
         from research_common import version_allowed
         pdf_locs = [l for l in all_locs if l.get('url_for_pdf') and version_allowed(publication_version(l.get('version')))]
