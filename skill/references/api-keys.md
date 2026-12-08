@@ -66,10 +66,12 @@ References: [ArXiv API manual](https://info.arxiv.org/help/api/user-manual.html)
 
 ## Optional Scrapling Setup
 
-The tested lock file `scripts/requirements-lock.txt` already pins Scrapling and `curl_cffi`; install from it rather than from unpinned package names. The default API routes need no browser.
+The tested lock file `scripts/requirements-lock.txt` pins Scrapling 0.5.3 with `curl_cffi` 0.17.0, Playwright 1.64.1 and Patchright 1.64.4; install from it rather than from unpinned package names. The default API routes need no browser.
 
 Scrapling modes that drive a browser also need browser binaries. Download them only when a task explicitly needs such a mode, since this fetches browsers from the internet:
 
 ```bash
 scrapling install
 ```
+
+After upgrading an environment that already ran `scrapling install` with Scrapling 0.4, run `scrapling install --force`: the old completion marker otherwise skips the download, and Scrapling 0.5 needs the newer Patchright Chromium. Cloudflare challenge solving is never enabled by these routes.

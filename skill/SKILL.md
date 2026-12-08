@@ -3,7 +3,7 @@ name: ipse-paper-research
 description: "Search academic papers and retrieve legally accessible PDFs across scholarly providers; manage this toolkit's configuration, bibliography exports, batches, and installation."
 ---
 
-# iPSE Paper Research 2.2.8
+# iPSE Paper Research 2.2.9
 
 本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
 
