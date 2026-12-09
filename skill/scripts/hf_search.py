@@ -17,6 +17,7 @@ HF Papers 提供 ArXiv 論文資訊；PDF 以來源是否公開可取得為準�
 
 from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names
 from research_cli import add_common_arguments, configure_common, capture_records
+from research_records import display_authors
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
@@ -67,7 +68,7 @@ def get_daily_papers(count: int = 10) -> dict:
 def _parse_hf_item(e):
     paper = metadata_object(e["paper"] if "paper" in e else e)  # 有時直接是 paper 物件
     arxiv_id = field(paper, "id", str, "")
-    author_names, complete, truncated = names(paper.get("authors"), limit=5)
+    author_names, complete = names(paper.get("authors"))
 
     keywords = field(paper, "ai_keywords", list, [])
     if any(not isinstance(value, str) for value in keywords):
@@ -76,7 +77,6 @@ def _parse_hf_item(e):
         "title":       metadata_title(paper),
         "authors":     author_names,
         "authors_complete": complete,
-        "authors_truncated": truncated,
         "arxiv_id":    arxiv_id,
         "published":   field(paper, "publishedAt", str, "")[:10],
         "upvotes":     paper.get("upvotes", 0),
@@ -113,8 +113,7 @@ def print_results(data: dict):
         github_tag = f"⭐ GitHub {r['github_stars']}" if r["github"] else ""
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ', '.join(authors) if isinstance(authors, list) else authors
-        author_text = (author_text or 'N/A') + (' et al.' if r.get('authors_truncated') else '')
+        author_text = display_authors(authors) or 'N/A'
         print(f"    作者     : {author_text}")
         print(f"    ArXiv ID : {r['arxiv_id']}  ({r['published']})")
         print(f"    👍 讚數  : {r['upvotes']}  {github_tag}")
@@ -227,7 +226,7 @@ def search_scrapling(query: str, count: int = 10) -> dict:
 
         # 作者
         authors_el = item.css('[class*="author"]') or item.css('.author a')
-        authors = [selector_text(a, "").strip() for a in list(authors_el)[:5]
+        authors = [selector_text(a, "").strip() for a in authors_el
                    if selector_text(a, "").strip()]
 
         # 日期
@@ -250,7 +249,6 @@ def search_scrapling(query: str, count: int = 10) -> dict:
             "title":       title,
             "authors":     authors,
             "authors_complete": bool(authors) and len(authors) == len(authors_el),
-            "authors_truncated": len(authors_el) > 5,
             "arxiv_id":    arxiv_id,
             "published":   pub_date,
             "upvotes":     upvotes,

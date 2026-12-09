@@ -92,15 +92,15 @@ class ProviderReleaseA(unittest.TestCase):
         self.assertEqual(result['total'], 1104)
         self.assertEqual(result['results'][0]['year'], '2024')
 
-    def test_hf_truncated_author_list_is_marked_in_exports(self):
+    def test_hf_long_author_list_is_kept_in_exports(self):
         import research_records
         authors = ''.join(f'<span class="author">Author {i}</span>' for i in range(6))
         row = self.search('hf_search', '<article><h3><a href="/papers/2401.12345">A study</a></h3>' + authors + '</article>')['results'][0]
         normalized = research_records.normalize_record(row, 'hf_search')
-        self.assertEqual(row['authors'], [f'Author {i}' for i in range(5)])
-        self.assertTrue(row['authors_truncated'])
-        self.assertFalse(row['authors_complete'])
-        self.assertFalse(normalized['authors_complete'])
+        self.assertEqual(row['authors'], [f'Author {i}' for i in range(6)])
+        self.assertEqual(len(normalized['authors']), 6)
+        self.assertTrue(row['authors_complete'])
+        self.assertTrue(normalized['authors_complete'])
 
     def test_core_embedded_json_authors_are_names_not_python_representations(self):
         import json

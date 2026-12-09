@@ -75,13 +75,14 @@ class ProviderReleaseB(unittest.TestCase):
                 if name != 'ieee_search':
                     self.assertEqual(row['abstract'], 'Useful signal results')
 
-    def test_s2_html_truncated_author_list_is_flagged(self):
+    def test_s2_html_long_author_list_is_kept(self):
         authors = ''.join(f'<a>Author {i}</a>' for i in range(6))
         html = f'<div data-test-id="paper-row"><h2><a href="/paper/title/abc">Study</a></h2><div data-test-id="author-list">{authors}</div></div>'
         with patch.object(StealthyFetcher, 'fetch', return_value=Selector(html)):
             row = MODULES['s2_search'].search_scrapling('fixture', count=1)['results'][0]
         record = MODULES['research_records'].normalize_record(row, 's2_search')
-        self.assertFalse(record['authors_complete'])
+        self.assertEqual(len(record['authors']), 6)
+        self.assertTrue(record['authors_complete'])
 
     def test_wiley_full_and_abstract_links_keep_doi(self):
         for route in ('', 'full/', 'abs/', 'pdf/'):

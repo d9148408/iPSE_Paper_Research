@@ -36,10 +36,12 @@ API Key 申請（免費）：https://core.ac.uk/services/api
 """
 
 from provider_metadata import items as metadata_items, parse_items, field, title as metadata_title, names, objects
-from research_cli import add_common_arguments, configure_common, capture_records
+from research_cli import add_common_arguments, configure_common, capture_records, STATE
+from research_records import display_authors
 from research_common import selector_text
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+from research_common import page_error_types
 import os
 import re
 import json
@@ -51,7 +53,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 CORE_API_KEY = os.environ.get("CORE_API_KEY", "")
 # 正確 Endpoint（依官方文件）：
 # - Search：GET https://api.core.ac.uk/v3/search/works（params: q, limit, offset, scroll）
@@ -67,15 +69,24 @@ HEADERS = {
     "Accept":     "application/json",
 }
 
+# CORE 拒絕 key（401）後，本次執行其餘請求都改用匿名，不再重送被拒的 key。
+_KEY_REJECTED = False
+
+
+def _keyed() -> bool:
+    return bool(CORE_API_KEY) and not _KEY_REJECTED
+
+
 # 需要 API Key 時加到 Authorization header
 def _api_headers() -> dict:
     h = dict(HEADERS)
-    if CORE_API_KEY:
+    if _keyed():
         h["Authorization"] = f"Bearer {CORE_API_KEY}"
     return h
 
 # 本機禮貌性請求間隔；不代表官方保證配額，仍遵循伺服器 Retry-After。
-_REQ_INTERVAL = 2.5 if CORE_API_KEY else 6.5  # 秒（保守）
+def _req_interval() -> float:
+    return 2.5 if _keyed() else 6.5  # 秒（保守）；匿名用較長間隔
 
 
 # ── Mode 1: CORE API ──────────────────────────────────────────────────────────
@@ -91,72 +102,86 @@ def search_core(query: str, count: int = 10, year: int = None) -> dict:
     - 此工具最多擷取 100 筆，以 limit/offset 分頁。
     """
     q = query
-    if year:
-        q += f" AND yearPublished:{year}"
+    if year:  # grouped, so "a OR b" is limited to the year as a whole
+        q = f"({query}) AND yearPublished:{year}"
 
     target = min(count, 100)   # 官方文件 max 100 per request
-    page_size = min(target, 25) if CORE_API_KEY else min(target, 10)
+    page_size = lambda: min(target, 25) if _keyed() else min(target, 10)
     all_results = []
     offset = 0
     total  = 0
-    max_retries = 3
+    incomplete = ""
 
     while len(all_results) < target:
-        need   = min(page_size, target - len(all_results))
+        need   = min(page_size(), target - len(all_results))  # key 被拒後改用匿名頁大小
         params = {"q": q, "limit": need, "offset": offset}
-
-        for attempt in range(max_retries):
-            try:
-                r = safe_get(
-                    CORE_SEARCH_URL,
-                    params=params,
-                    headers=_api_headers(),
-                    timeout=30,
-                    allow_redirects=True,
-                )
-                if r.status_code == 429:
-                    retry_after = retry_delay(r.headers.get("X-RateLimit-Retry-After",
-                                      r.headers.get("Retry-After")), default=65)
-                    print(f"  ⚠️  CORE API 429 Token 耗盡，等待 {retry_after}s...")
-                    time.sleep(retry_after)
-                    continue
-                if r.status_code == 401:
-                    print("  ❌ CORE API Key 無效，改用匿名模式重試...")
-                    r = safe_get(CORE_SEARCH_URL, params=params,
-                                     headers=HEADERS, timeout=30, allow_redirects=True)
-                r.raise_for_status()
-                break
-            except requests.exceptions.Timeout:
-                print(f"  ⚠️  請求超時（嘗試 {attempt+1}/{max_retries}）...")
-                time.sleep(2 ** attempt)
-        else:
-            raise ResearchError("CORE request exhausted its retry limit")
-
-        data     = metadata_object(r.json())
-        total    = data.get("totalHits", total)
-        page_res = metadata_items(data, "results")
+        try:
+            r = _core_page(params)
+            data     = metadata_object(r.json())
+            total    = data.get("totalHits", total)
+            page_res = metadata_items(data, "results")
+        except page_error_types() as error:
+            if not all_results:
+                raise
+            incomplete = f"CORE 在取得 {len(all_results)} 筆後失敗，結果不完整：" + safe_error(error)
+            print("  ⚠️  " + incomplete)
+            break
         if not page_res:
             break
         all_results.extend(page_res)
         offset += len(page_res)
 
-        # 監控 token 用量
-        remaining = r.headers.get("X-RateLimit-Remaining", "?")
-        if remaining != "?" and int(remaining) < 5 and len(all_results) < target:
-            print(f"  ⚠️  Token 剩餘：{remaining}，暫停 60s 等待重置...")
-            time.sleep(60)
-
         if len(page_res) < need or len(all_results) >= target:
             break
-        time.sleep(_REQ_INTERVAL)
+        # 監控 token 用量
+        remaining = str(r.headers.get("X-RateLimit-Remaining", ""))
+        if remaining.isdigit() and int(remaining) < 5:
+            print(f"  ⚠️  Token 剩餘：{remaining}，暫停 60s 等待重置...")
+            time.sleep(60)
+        time.sleep(_req_interval())
 
     results = parse_items(all_results, _parse_core_item, "core_search")
-    return {"total": total, "results": results[:target]}
+    return {"total": total, "results": results[:target], "incomplete": incomplete}
+
+
+def _core_page(params):
+    """One search page, with bounded retries and the rejected-key fallback."""
+    global _KEY_REJECTED
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            r = safe_get(
+                CORE_SEARCH_URL,
+                params=params,
+                headers=_api_headers(),
+                timeout=30,
+                allow_redirects=True,
+            )
+            if r.status_code == 429:
+                retry_after = retry_delay(r.headers.get("X-RateLimit-Retry-After",
+                                  r.headers.get("Retry-After")), default=65)
+                print(f"  ⚠️  CORE API 429 Token 耗盡，等待 {retry_after}s...")
+                time.sleep(retry_after)
+                continue
+            if r.status_code == 401 and _keyed():
+                _KEY_REJECTED = True
+                print("  ❌ CORE API Key 無效，本次執行改用匿名模式...")
+                r = safe_get(CORE_SEARCH_URL, params=params,
+                                 headers=HEADERS, timeout=30, allow_redirects=True)
+                if STATE:
+                    evidence = STATE.setdefault('provider_evidence', {}).setdefault('core', {})
+                    evidence['authentication'] = 'key_rejected_anonymous_retry'
+            r.raise_for_status()
+            return r
+        except requests.exceptions.Timeout:
+            print(f"  ⚠️  請求超時（嘗試 {attempt+1}/{max_retries}）...")
+            time.sleep(2 ** attempt)
+    raise ResearchError("CORE request exhausted its retry limit")
 
 
 def _parse_core_item(item):
     record_title = metadata_title(item)
-    authors, complete, _ = names(item.get("authors"), limit=5)
+    authors, complete = names(item.get("authors"))
     journals = objects(item, "journals")
     journal = (field(journals[0], "title", str, "") or field(journals[0], "name", str, "") or "N/A") if journals else "N/A"
     download_url = field(item, "downloadUrl", str, "")
@@ -193,6 +218,7 @@ def get_by_doi(doi: str) -> dict | None:
 
     data    = metadata_object(r.json())
     results = metadata_records(data, "results")
+    loose   = not results
     if not results:
         # fallback：放寬搜尋（去除引號格式）
         try:
@@ -208,6 +234,8 @@ def get_by_doi(doi: str) -> dict | None:
 
     exact = [item for item in results if (item.get("doi") or "").strip().casefold() == doi.strip().casefold()]
     if not exact:
+        if loose:  # A free-text hit on another work means this DOI is absent.
+            return None
         raise ResearchError("CORE returned results with a different or missing DOI")
     return parse_items([exact[0]], _parse_core_item, "core_search")[0]
 
@@ -326,6 +354,8 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             "core_id":      core_id,
             "title":        title,
             "authors":      authors,
+            "authors_complete": False,  # A card preview cannot establish completeness.
+            "authors_unverified": True,  # Nor does it show that more authors exist.
             "journal":      "N/A",
             "year":         year_pub,
             "doi":          "",
@@ -498,6 +528,14 @@ def _resolve_pdf_urls(result: dict) -> list:
     return urls
 
 
+def _core_identity(result):
+    """Cache identity from the first available identifier; empty means none."""
+    key = (result.get("core_id") or result.get("doi") or result.get("download_url") or result.get("arxiv_id")
+           or " ".join(map(str, result.get("source_urls") or []))
+           or " ".join(map(str, result.get("output_ids") or [])))
+    return "core-work:" + str(key) if key else ""
+
+
 @checked_download
 def download_pdf(result: dict, output_dir: Path) -> bool:
     """
@@ -511,7 +549,7 @@ def download_pdf(result: dict, output_dir: Path) -> bool:
 
     title   = result.get("title", "untitled")
     safe_fn = re.sub(r'[\\/*?:"<>|]', "_", title)[:80] + ".pdf"
-    out_fp = pdf_path(output_dir, title, "core-work:" + str(result.get("core_id") or result.get("doi") or result.get("download_url") or ""))
+    out_fp = pdf_path(output_dir, title, _core_identity(result))
 
     if cached_pdf(out_fp):
         print(f"  ⏭️  已存在：{out_fp.name}")
@@ -535,7 +573,7 @@ def download_pdf(result: dict, output_dir: Path) -> bool:
                 "pdf" in ct or "octet-stream" in ct or r.content[:4] == b"%PDF"
             ):
                 if r.content:
-                    save_pdf(r.content, out_fp, source_url=getattr(r, "url", ""), identity="core-work:" + str(result.get("core_id") or result.get("doi") or result.get("download_url") or ""))
+                    save_pdf(r.content, out_fp, source_url=getattr(r, "url", ""), identity=_core_identity(result))
                     print(f"  ✅ 儲存成功（{len(r.content)/1024:.1f} KB，{label}）：{out_fp.name}")
                     return True
         except RECOVERABLE_ERRORS as e:
@@ -562,7 +600,7 @@ def download_pdf_scrapling(result: dict, output_dir: Path) -> bool:
 
     title   = result.get("title", "untitled")
     safe_fn = re.sub(r'[\\/*?:"<>|]', "_", title)[:80] + ".pdf"
-    out_fp = pdf_path(output_dir, title, "core-work:" + str(result.get("core_id") or result.get("doi") or result.get("download_url") or ""))
+    out_fp = pdf_path(output_dir, title, _core_identity(result))
 
     if cached_pdf(out_fp):
         print(f"  ⏭️  已存在：{out_fp.name}")
@@ -586,7 +624,7 @@ def download_pdf_scrapling(result: dict, output_dir: Path) -> bool:
                 "pdf" in ct or "octet-stream" in ct or r.content[:4] == b"%PDF"
             ):
                 if r.content:
-                    save_pdf(r.content, out_fp, source_url=getattr(r, "url", ""), identity="core-work:" + str(result.get("core_id") or result.get("doi") or result.get("download_url") or ""))
+                    save_pdf(r.content, out_fp, source_url=getattr(r, "url", ""), identity=_core_identity(result))
                     print(f"  ✅ 儲存成功（{len(r.content)/1024:.1f} KB，{label}）：{out_fp.name}")
                     return True
         except RECOVERABLE_ERRORS as e:
@@ -613,9 +651,8 @@ def print_results(data: dict) -> None:
         oa_tag = "OA 狀態待查證"
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ", ".join(authors) if isinstance(authors, list) else authors
-        if author_text and r.get('authors_complete') is False:
-            author_text += " et al."
+        more = r.get('authors_complete') is False and not r.get('authors_unverified')
+        author_text = display_authors(authors, more)
         print(f"    作者    : {author_text or '(無資料)'}")
         if r.get("journal") and r["journal"] != "N/A":
             print(f"    期刊    : {r['journal']}  ({r['year']})")
@@ -650,6 +687,8 @@ def save_json(data, query_or_doi: str) -> None:
 # ── 主程式 ────────────────────────────────────────────────────────────────────
 
 def main():
+    global _KEY_REJECTED
+    _KEY_REJECTED = False
     key_status = f"✅ 已設定（配額依伺服器回應）" if CORE_API_KEY else "❌ 未設定（使用匿名配額，申請：https://core.ac.uk/services/api）"
 
     parser = argparse.ArgumentParser(
@@ -724,8 +763,13 @@ API Key 狀態：{key_status}
             for r in data["results"]:
                 if fn(r, OUTPUT_DIR):
                     success += 1
-                time.sleep(_REQ_INTERVAL if not args.scrapling else 0.5)
+                time.sleep(_req_interval() if not args.scrapling else 0.5)
             print(f"\n✅ 下載完成：{success}/{len(data['results'])} 篇")
+
+        if data.get("incomplete"):
+            # Keep what was found, but never record the search as complete.
+            STATE.setdefault("provider_evidence", {}).setdefault("core", {})["incomplete"] = data["incomplete"]
+            raise ResearchError(data["incomplete"])
 
     else:
         parser.error("請指定 --query 或 --doi")

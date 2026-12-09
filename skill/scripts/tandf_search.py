@@ -23,8 +23,9 @@ T&F Data & Text Mining API 申請：
 
 from provider_metadata import items as metadata_items, parse_items, crossref_record
 from research_cli import add_common_arguments, configure_common, capture_records
+from research_records import display_authors
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
 import os
 import re
 import json
@@ -36,7 +37,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 TANDF_API_KEY  = os.environ.get("TANDF_API_KEY", "")
 CROSSREF_URL   = "https://api.crossref.org/works"
 TANDF_TDM_URL  = "https://api.tandfonline.com/v1/articles"
@@ -74,7 +75,6 @@ def search_crossref(query: str, count: int = 10, year: int = None) -> dict:
         "select": ("DOI,title,author,container-title,published,abstract,"
                    "is-referenced-by-count,URL,link,license,type"),
         "sort":   "relevance",
-        "mailto": os.environ.get("NCBI_EMAIL") or os.environ.get("UNPAYWALL_EMAIL") or "",
     }
     if year:
         params["filter"] += f",from-pub-date:{year},until-pub-date:{year}"
@@ -134,8 +134,8 @@ def download_pdf_tdm(doi: str, title: str, output_dir: Path) -> bool:
 
     # T&F TDM PDF endpoint
     candidates = [
-        f"https://api.tandfonline.com/v1/articles/{doi}/full-text/pdf",
-        f"https://www.tandfonline.com/doi/pdf/{doi}",
+        f"https://api.tandfonline.com/v1/articles/{doi_path(doi)}/full-text/pdf",
+        f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}",
     ]
     headers = {
         "Authorization": f"Bearer {TANDF_API_KEY}",
@@ -144,6 +144,7 @@ def download_pdf_tdm(doi: str, title: str, output_dir: Path) -> bool:
 
     print(f"  ⬇️  [TDM API] 下載：{title[:60]}...")
     for url in candidates:
+        r = None
         try:
             r = safe_get(url, headers=headers, timeout=60, allow_redirects=True)
             if r.status_code == 200 and r.content[:4] == b"%PDF":
@@ -157,6 +158,9 @@ def download_pdf_tdm(doi: str, title: str, output_dir: Path) -> bool:
                 print(f"  ⚠️  [TDM] 404：端點不支援此 DOI（嘗試下一個）")
         except RECOVERABLE_ERRORS as e:
             print(f"  ⚠️  [TDM] 錯誤：{safe_error(e)}")
+        finally:
+            if r is not None:  # an unread error response keeps its connection open
+                r.close()
     return False
 
 
@@ -232,7 +236,7 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
         )
         if authors_el:
             raw_authors = [selector_text(a, "").strip()
-                           for a in list(authors_el)[:5]]
+                           for a in authors_el]
             authors = [a for a in raw_authors if a]
         else:
             authors_txt = item.css(".hlFld-ContribAuthor") or item.css(".author")
@@ -273,7 +277,6 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             "title":    title,
             "authors":  authors,
             "authors_complete": bool(authors) and (len(authors) == len(authors_el) if isinstance(authors, list) else True),
-            "authors_truncated": len(authors_el) > 5,
             "journal":  journal,
             "year":     pub_year,
             "doi":      doi,
@@ -281,8 +284,8 @@ def search_scrapling(query: str, count: int = 10, year: int = None) -> dict:
             "is_oa":    is_oa,
             "type":     "journal-article",
             "abstract": abstract,
-            "pdf_link": f"https://www.tandfonline.com/doi/pdf/{doi}" if doi else "",
-            "tandf_url": f"https://www.tandfonline.com/doi/full/{doi}" if doi else "",
+            "pdf_link": f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}" if doi else "",
+            "tandf_url": f"https://www.tandfonline.com/doi/full/{doi_path(doi)}" if doi else "",
         })
 
     # 總筆數
@@ -326,11 +329,11 @@ def download_pdf_scrapling(doi: str, title: str, is_oa: bool,
         return True
 
     oa_tag      = "🔓 OA" if is_oa else "🔒 需相應授權"
-    article_url = f"https://www.tandfonline.com/doi/full/{doi}"
+    article_url = f"https://www.tandfonline.com/doi/full/{doi_path(doi)}"
     candidates  = [
-        ("T&F PDF",        f"https://www.tandfonline.com/doi/pdf/{doi}"),
-        ("T&F PDF+direct", f"https://www.tandfonline.com/doi/pdf/{doi}?download=true"),
-        ("T&F epdf",       f"https://www.tandfonline.com/doi/epdf/{doi}"),
+        ("T&F PDF",        f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}"),
+        ("T&F PDF+direct", f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}?download=true"),
+        ("T&F epdf",       f"https://www.tandfonline.com/doi/epdf/{doi_path(doi)}"),
     ]
 
     print(f"  ⬇️  [Scrapling] 下載 {oa_tag}：{title[:60]}...")
@@ -387,7 +390,7 @@ def download_pdf_scrapling(doi: str, title: str, is_oa: bool,
 
 def get_by_doi(doi: str) -> dict | None:
     """透過 CrossRef API 查詢單篇論文詳情。"""
-    r = safe_get(f"{CROSSREF_URL}/{doi}", headers=HEADERS, timeout=15)
+    r = safe_get(f"{CROSSREF_URL}/{doi_path(doi)}", headers=HEADERS, timeout=15)
     if r.status_code == 404:
         print(f"❌ DOI 不存在：{doi}")
         return None
@@ -416,8 +419,7 @@ def print_results(data: dict):
         oa_tag = "🔓 Open Access" if r["is_oa"] else "🔒"
         print(f" {i}. {r['title']}")
         authors = r['authors']
-        author_text = ', '.join(authors) if isinstance(authors, list) else authors
-        author_text = (author_text or 'N/A') + (' et al.' if r.get('authors_truncated') else '')
+        author_text = display_authors(authors) or 'N/A'
         print(f"    👤 {author_text}")
         print(f"    📰 {r['journal']}  {r['year']}  {oa_tag}")
         print(f"    🔗 DOI: {r['doi']}")
@@ -452,9 +454,9 @@ def download_pdf(doi: str, title: str, is_oa: bool,
     if pdf_link:
         candidates.append(("CrossRef 直連", pdf_link))
     candidates += [
-        ("T&F PDF",        f"https://www.tandfonline.com/doi/pdf/{doi}"),
-        ("T&F PDF+direct", f"https://www.tandfonline.com/doi/pdf/{doi}?download=true"),
-        ("T&F epdf",       f"https://www.tandfonline.com/doi/epdf/{doi}"),
+        ("T&F PDF",        f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}"),
+        ("T&F PDF+direct", f"https://www.tandfonline.com/doi/pdf/{doi_path(doi)}?download=true"),
+        ("T&F epdf",       f"https://www.tandfonline.com/doi/epdf/{doi_path(doi)}"),
     ]
 
     print(f"  ⬇️  下載：{title[:60]}...  {'🔓 OA' if is_oa else '🔒 需相應授權'}")
@@ -482,6 +484,8 @@ def download_pdf(doi: str, title: str, is_oa: bool,
                 r.close()
 
     print(f"  ❌ 所有端點均無法下載（DOI：{doi}）")
+    print(f"  ℹ️  本工具不繞過網站的自動存取限制；可用瀏覽器開啟 "
+          f"https://doi.org/{doi_path(doi)} 確認能否閱讀")
     return False
 
 
@@ -548,7 +552,7 @@ def main():
         mode_label = "CrossRef"
 
     if args.doi:
-        print(f"\n🔍 [{mode_label} 模式] 查詢 DOI：{args.doi}")
+        print(f"\n🔍 查詢 DOI（CrossRef metadata；PDF 模式：{mode_label}）：{args.doi}")
         result = get_by_doi(args.doi)
         if result:
             print_results({"total": 1, "results": [result]})

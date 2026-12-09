@@ -23,7 +23,7 @@ ACL Anthology 搜尋與下載工具
     python acl_search.py --list-venues
 """
 
-from research_cli import add_common_arguments, configure_common, capture_records
+from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import selector_text
 from research_common import (validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
@@ -81,6 +81,14 @@ def _get(url: str) -> requests.Response:
     return r
 
 
+def _element_text(element) -> str:
+    """Case-protection spans sit inside words; only blocks separate text."""
+    for block in element.find_all(['p', 'br', 'div', 'li', 'h4', 'h5', 'h6']):
+        block.insert_before(' ')
+        block.insert_after(' ')
+    return ' '.join(element.get_text().split())
+
+
 def get_titles_from_event(event_name: str, year: int) -> list[tuple[str, str]]:
     """
     從 event 頁面一次取得所有 (paper_id, title) 對。
@@ -99,9 +107,10 @@ def get_titles_from_event(event_name: str, year: int) -> list[tuple[str, str]]:
         for a in links:
             href  = a.get('href', '').strip('/')
             pid   = href.split('/')[-1]
-            title = a.get_text(' ', strip=True)
+            title = _element_text(a)
             # 排除 proceedings 封面（paper_id 含數字）
-            if re.fullmatch(r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)', pid):
+            if (re.fullmatch(r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)', pid)
+                    and not re.search(r'(?:\.0|-[1-9]000)$', pid)):
                 entries.append((pid, title))
         return entries
     except requests.HTTPError as e:
@@ -120,13 +129,17 @@ def parse_paper_detail(paper_id: str) -> dict | None:
             raise ResearchError('Unrecognized ACL article detail page')
 
         # 作者
-        author_links = [a.get_text(' ', strip=True)
-                        for a in soup.find_all('a', href=lambda x: x and '/people/' in str(x))]
-        authors = [name for name in author_links if name]
+        authors = [name for meta in soup.find_all('meta', attrs={'name': 'citation_author'})
+                   if (name := meta.get('content', '').strip())]
+        if not authors:
+            # The lead paragraph lists authors; editors appear elsewhere, and
+            # a bare /people/ link is site navigation rather than a person.
+            links = (soup.select_one('p.lead') or soup).find_all('a', href=lambda x: x and re.search(r'/people/[^/?#]+', str(x)))
+            authors = [name for a in links if (name := _element_text(a))]
 
         # 摘要
         abstract_div = soup.find('div', class_='acl-abstract')
-        abstract = abstract_div.get_text(' ', strip=True) if abstract_div else ''
+        abstract = _element_text(abstract_div) if abstract_div else ''
         abstract = re.sub(r'^Abstract\b\s*:?\s*', '', abstract).strip()
 
         # DOI
@@ -143,6 +156,10 @@ def parse_paper_detail(paper_id: str) -> dict | None:
         raise ResearchError('ACL article detail failed: ' + safe_error(e)) from None
 
 
+_STOPWORDS = frozenset("a an and are as at be by for from in into is it of on or the their this to via "
+                       "with without using based towards toward".split())
+
+
 @validate_count
 def search_papers(query: str, count: int = 10,
                   venue: str = None, year: int = None) -> dict:
@@ -152,15 +169,19 @@ def search_papers(query: str, count: int = 10,
     2. 僅對命中論文取詳情頁（抓摘要/作者等）
     """
     query_lower = query.lower()
-    query_terms = query_lower.split()
+    # Words, without quotes; "of", "the" and similar would match every title.
+    words = re.findall(r"[\w][\w+\-.]*", query_lower)
+    query_terms = [w for w in words if w not in _STOPWORDS] or words
 
     def title_match(title: str) -> bool:
         tl = title.lower()
         return any(t in tl for t in query_terms)
 
-    def relevance(title: str, abstract: str) -> int:
+    def relevance(title: str, abstract: str = "") -> tuple:
+        """Whole-word hits first: "ner" is also inside "generation"."""
         text = f"{title} {abstract}".lower()
-        return sum(1 for t in query_terms if t in text)
+        words = sum(bool(re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", text)) for t in query_terms)
+        return words, sum(t in text for t in query_terms)
 
     # 決定掃描範圍
     current_year = datetime.now().year
@@ -194,17 +215,23 @@ def search_papers(query: str, count: int = 10,
         print(f"{len(entries)} 篇，命中 {len(matched)} 筆")
         candidates.extend(matched)
         # 標題命中已足夠，避免過多詳情請求
-        if len(candidates) >= count * 5:
+        if sum(relevance(c[1])[0] > 0 for c in candidates) >= count * 5:
             break
 
     if not candidates:
         return {"total": 0, "scanned": total_scanned, "results": []}
 
+    candidates.sort(key=lambda c: relevance(c[1]), reverse=True)
+
     # 階段 2：只對命中論文取詳情（最多取 count*2 篇）
     print(f"\n  🔎 取詳情（共 {min(len(candidates), count * 2)} 篇）...")
-    detailed = []
+    detailed, failed = [], []
     for pid, title, event_name, yr in candidates[:count * 2]:
-        detail = parse_paper_detail(pid) or {}
+        try:
+            detail = parse_paper_detail(pid) or {}
+        except ResearchError as error:
+            failed.append({'paper_id': pid, 'message': safe_error(error)})
+            detail = {}
         year_str = str(yr)
         venue_full = detail.get("venue_full") or event_name.split('-')[0].upper()
         paper = {
@@ -222,11 +249,17 @@ def search_papers(query: str, count: int = 10,
         detailed.append((score, paper))
         time.sleep(0.1)  # 禮貌性延遲
 
+    if failed and len(failed) == len(detailed):
+        raise ResearchError(failed[0]['message'])
+
     # 按相關度排序
     detailed.sort(key=lambda x: x[0], reverse=True)
     results = [p for _, p in detailed[:count]]
 
-    return {"total": len(candidates), "scanned": total_scanned, "results": results}
+    data = {"total": len(candidates), "scanned": total_scanned, "results": results}
+    if failed:
+        data["detail_errors"] = failed
+    return data
 
 
 def print_results(data: dict):
@@ -456,6 +489,9 @@ def main():
                              venue=args.venue, year=args.year)
 
     print_results(data)
+    failed = data.get('detail_errors', [])
+    if failed:
+        STATE.setdefault('provider_evidence', {}).setdefault('acl', {})['detail_errors'] = failed
 
     if args.save:
         label = f"{args.query}_{args.venue or 'all'}_{args.year or 'allyear'}"
@@ -471,6 +507,10 @@ def main():
                 success += 1
             time.sleep(0.3)
         print(f"\n✅ 下載完成：{success}/{len(data['results'])} 篇")
+
+    if failed:
+        raise ResearchError(f'ACL: {len(failed)} article detail page(s) failed; '
+                            'affected results carry the title only')
 
 
 if __name__ == "__main__":

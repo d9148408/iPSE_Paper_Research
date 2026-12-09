@@ -57,9 +57,14 @@ def inspect_config():
             issues.append({'line':number, 'code':'unknown_setting'})
         elif parsed[0] in values:
             issues.append({'line':number, 'code':'duplicate_setting'})
+        elif parsed[1] is None:
+            # Placeholder text or an unmatched quote: not loaded, counts as blank.
+            issues.append({'line':number, 'code':'unusable_value'})
+            values[parsed[0]] = ''
         else:
             values[parsed[0]] = parsed[1]
-    if any(issue['code'] != 'unknown_setting' for issue in issues) and state == 'ok':
+    # The loader treats an unusable value as blank, so it does not block a plan.
+    if any(issue['code'] not in ('unknown_setting', 'unusable_value') for issue in issues) and state == 'ok':
         state = 'invalid'
     return {'path':str(ENV_FILE), 'state':state, 'issues':issues,
             'settings':{key:('configured' if values.get(key) else 'blank') for key in sorted(CONFIG_KEYS)},

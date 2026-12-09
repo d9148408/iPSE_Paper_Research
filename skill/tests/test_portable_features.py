@@ -78,7 +78,8 @@ class PortableFeatures(unittest.TestCase):
         for value in ('120', '99999'):
             with self.subTest(value=value), self.assertRaises(C.RetryDeferred) as cm:
                 C.retry_delay(value, maximum=30)
-            self.assertEqual(cm.exception.retry_after, float(value))
+            # A server delay is kept as asked, up to the 24-hour deferral cap.
+            self.assertEqual(cm.exception.retry_after, min(float(value), C.MAX_RETRY_DEFERRAL))
         self.assertEqual(C.retry_delay('invalid', default=3), 3)
 
     def test_retry_http_date(self):

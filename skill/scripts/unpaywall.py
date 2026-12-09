@@ -24,7 +24,7 @@ dois.txt 格式（每行一個 DOI）：
 
 from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import (metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
 import os
 import sys
 import json
@@ -33,11 +33,12 @@ import argparse
 import re
 import requests
 from pathlib import Path
+from urllib.parse import urlsplit
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
 # Unpaywall 需要提供 email（用於識別，不會收費或寄信）
-load_env()
+load_env(strict=False)  # reported by configure_common
 UNPAYWALL_EMAIL = os.environ.get("UNPAYWALL_EMAIL", "")
 UNPAYWALL_URL   = "https://api.unpaywall.org/v2/{doi}"
 OUTPUT_DIR      = Path("oa_papers")
@@ -91,7 +92,7 @@ def query_unpaywall(doi: str) -> dict | None:
     doi = doi.strip()
     if not doi:
         return None
-    url = UNPAYWALL_URL.format(doi=doi)
+    url = UNPAYWALL_URL.format(doi=doi_path(doi))
     try:
         r = safe_get(url, params={"email": UNPAYWALL_EMAIL},
                          headers=HEADERS, timeout=15)
@@ -102,7 +103,8 @@ def query_unpaywall(doi: str) -> dict | None:
         require_doi(doi, d.get("doi"))
 
         # 收集所有有直接 PDF URL 的位置
-        all_locs = d.get("oa_locations", [])
+        from research_common import oa_locations
+        all_locs = oa_locations({"oa_locations": d.get("oa_locations")})
         from research_records import publication_version
         from research_common import version_allowed
         pdf_locs = [l for l in all_locs if l.get('url_for_pdf') and version_allowed(publication_version(l.get('version')))]
@@ -214,8 +216,9 @@ def download_pdf(pdf_url: str, doi: str, title: str, output_dir: Path) -> bool:
 
     print(f"    ⬇️  下載 OA PDF：{(title or doi)[:55]}...")
     try:
-        r = safe_get(pdf_url, timeout=60, allow_redirects=True,
-                         headers={"User-Agent": "Mozilla/5.0"})
+        # SpringerLink challenges a bare browser string from a non-browser.
+        agent = HEADERS["User-Agent"] if urlsplit(pdf_url).hostname == "link.springer.com" else "Mozilla/5.0"
+        r = safe_get(pdf_url, timeout=60, allow_redirects=True, headers={"User-Agent": agent})
         if r.status_code == 200 and (
             "pdf" in r.headers.get("Content-Type", "").lower()
             or r.content[:4] == b"%PDF"
@@ -337,7 +340,7 @@ OA 類型說明：
     if args.doi:
         dois = [args.doi]
     elif args.doi_list:
-        with open(args.doi_list, encoding="utf-8") as f:
+        with open(args.doi_list, encoding="utf-8-sig") as f:
             dois = [l.strip() for l in f if l.strip() and not l.startswith("#")]
     else:
         dois = [l.strip() for l in sys.stdin if l.strip()]

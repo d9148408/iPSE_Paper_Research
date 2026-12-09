@@ -274,12 +274,16 @@ class Core224(unittest.TestCase):
         self.assertEqual(result['second_http_calls'], 2)
         self.assertTrue(result['pdf_unchanged'] and result['sidecar_unchanged'])
 
-    def test_old_revision_miss_and_failed_refresh_preserve_pdf_and_sidecar(self):
+    def test_old_revision_is_judged_again_instead_of_refreshed(self):
         result = self.case(mode='cache', frozen='positive_identity', old_revision=True,
                            second_payload={'frozen': 'primary_conflict'})
-        self.assertFalse(result['second'])
-        self.assertEqual(result['second_http_calls'], 1)
-        self.assertTrue(result['pdf_unchanged'] and result['sidecar_unchanged'])
+        # 2.2.8: the unchanged file passes the current rules, so the conflicting
+        # second response is never fetched; the sidecar records the new judgement.
+        self.assertTrue(result['second'])
+        self.assertEqual(result['second_http_calls'], 0)
+        self.assertTrue(result['pdf_unchanged'])
+        self.assertNotEqual(result['record']['validation_version'], 'article-evidence-v4')
+        self.assertEqual(result['record']['earlier_validation_version'], 'article-evidence-v4')
 
     def test_exact_version_policy_still_blocks_unknown_cache(self):
         result = self.case(mode='cache', frozen='positive_identity', policy='published')

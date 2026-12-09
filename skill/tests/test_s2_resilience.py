@@ -108,7 +108,8 @@ class S2Resilience(unittest.TestCase):
         with patch.object(A.requests, 'get', return_value=response(code=429, headers={'Retry-After': 'Thu, 01 Jan 2099 00:00:00 GMT'})):
             with self.assertRaises(C.RetryDeferred) as error:
                 self.get(client)
-        self.assertGreater(error.exception.retry_after, 100000)
+        # 2.2.8: a server delay is kept up to the 24-hour deferral cap.
+        self.assertEqual(error.exception.retry_after, C.MAX_RETRY_DEFERRAL)
 
     def test_zero_retry_after_still_paces_anonymous(self):
         client, clock = self.client(anonymous=True)

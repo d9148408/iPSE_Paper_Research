@@ -46,12 +46,17 @@ def arxiv_api_slot(url):
                 time.sleep(0.05)
         try:
             state = directory / 'arxiv.json'
-            previous = json.loads(state.read_text())['started_at'] if state.exists() else 0
-            if not isinstance(previous, (int, float)) or not math.isfinite(previous) or previous < 0:
-                raise ValueError('Invalid ArXiv scheduling timestamp')
+            try:
+                previous = json.loads(state.read_text())['started_at'] if state.exists() else 0
+            except (ValueError, KeyError, TypeError):
+                previous = time.time()  # Interrupted write: wait one full interval.
+            # The file only paces requests. An unusable value, or a start time in
+            # the future (the clock was ahead and has been corrected), is stale:
+            # wait one interval and replace it rather than refuse every request.
+            if (isinstance(previous, bool) or not isinstance(previous, (int, float))
+                    or not math.isfinite(previous) or previous < 0 or previous > time.time() + 30):
+                previous = time.time()
             wait = max(0, previous + 3 - time.time())
-            if wait > 30:
-                raise ValueError('ArXiv scheduling clock is ahead; check the system clock')
             if wait:
                 time.sleep(wait)
             state.write_text(json.dumps({'started_at': time.time()}), encoding='utf-8')

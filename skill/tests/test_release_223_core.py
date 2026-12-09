@@ -348,16 +348,20 @@ class Core223(unittest.TestCase):
         sidecar_path.write_text(json.dumps(record), encoding='utf-8')
         pdf_path = next(output.glob('*.pdf'))
         original = pdf_path.read_bytes()
-        self.assertFalse(C.cached_pdf(pdf_path))
+        # 2.2.8: the old decision is never reused; the unchanged file is judged
+        # again under the current rules instead of being downloaded again.
+        self.assertEqual(C._cached_pdf_record(pdf_path)['validation']['identity_status'], 'needs_review')
         self.assertEqual(pdf_path.read_bytes(), original)
         run, manifest, ledger, _ = self.cli(text, output=output)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertTrue(any(item['url'].endswith('.pdf') for item in ledger))
+        self.assertFalse(any(item['url'].endswith('.pdf') for item in ledger))
         revised = json.loads(sidecar_path.read_text(encoding='utf-8'))
         self.assertEqual(revised['validation_version'], C.PDF_VALIDATION_VERSION)
         self.assertEqual(revised['validation']['identity_status'], 'needs_review')
         self.assertEqual(revised['resolved_id'], '')
-        self.assertFalse(manifest['downloads'][0]['artifacts'][0]['cache_hit'])
+        artifact = manifest['downloads'][0]['artifacts'][0]
+        self.assertTrue(artifact['cache_hit'])
+        self.assertEqual(artifact['validation']['identity_status'], 'needs_review')
 
     def test_cli_invalid_cache_and_failed_refresh_preserve_existing_pdf(self):
         text = self.title + '\nAlice Smith\nDOI: ' + self.doi

@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.2.7'
+VERSION = '2.2.8'
 CORE = ['requests', 'beautifulsoup4', 'arxiv', 'scholarly', 'PyGithub', 'pypdf']
 
 
@@ -26,6 +26,9 @@ def package_files(root):
         allowed = (str(relative) == 'SKILL.md' or relative.parts[0] in {'scripts', 'references', 'agents', 'tests'})
         if not allowed or path.suffix not in {'.py', '.md', '.txt', '.json', '.yaml', '.env'}:
             raise ValueError('Unexpected package file: ' + str(relative))
+        # Run evidence holds queries and home-folder paths; it never ships.
+        if path.suffix == '.json' and re.fullmatch(r'(?:run|batch|catalog)-.+\.json', path.name):
+            raise ValueError('Run evidence cannot enter package; remove it: ' + str(relative))
         if path.suffix == '.env' and relative.as_posix() != 'references/env-template.env':
             raise ValueError('Private environment file cannot enter package')
         text = path.read_text(encoding='utf-8')
@@ -58,8 +61,18 @@ def verify_archive(path):
     return {'version': record['version'], 'files': len(record['files']), 'sha256': sha256(path.read_bytes()).hexdigest()}
 
 
+def _zip_entry(name):
+    """Fixed time, Unix origin and 0644 permissions: the same bytes on every OS,
+    and files that other users can read after extraction on POSIX systems."""
+    info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.create_system = 3
+    info.external_attr = (0o100644 & 0xFFFF) << 16
+    return info
+
+
 def build_package(output):
-    from env_loader import ENV_FILE, _parse_env_line
+    from env_loader import ENV_FILE, _parse_env_line, is_placeholder
     output = output.resolve()
     if output == ROOT or ROOT in output.parents:
         raise ValueError('Write distribution archives outside the installed skill')
@@ -68,8 +81,16 @@ def build_package(output):
     if ENV_FILE.is_file():
         for line in ENV_FILE.read_text(encoding='utf-8-sig').splitlines():
             parsed = _parse_env_line(line)
-            if parsed and len(parsed[1]) >= 6:
-                secrets.append(parsed[1].encode())
+            if not parsed:
+                continue
+            # A value the loader cannot use may still be a real secret: scan
+            # its raw text, unless it is template text.
+            value = parsed[1]
+            if value is None:
+                value = line.split('=', 1)[1].split(' #', 1)[0].strip().strip('\'"').strip()
+                value = '' if is_placeholder(value) else value
+            if len(value) >= 6:
+                secrets.append(value.encode())
     for path in files:
         if any(value in path.read_bytes() for value in secrets):
             raise ValueError('Private configuration value found in package source: ' + path.name)
@@ -78,15 +99,15 @@ def build_package(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, 'x', zipfile.ZIP_DEFLATED) as archive:
         for path in files:
-            info = zipfile.ZipInfo('ipse-paper-research/' + path.relative_to(ROOT).as_posix(), (2026, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info = _zip_entry('ipse-paper-research/' + path.relative_to(ROOT).as_posix())
             archive.writestr(info, path.read_bytes())
-        info = zipfile.ZipInfo('ipse-paper-research/package-manifest.json', (2026, 1, 1, 0, 0, 0))
-        archive.writestr(info, json.dumps(record, indent=2).encode())
+        archive.writestr(_zip_entry('ipse-paper-research/package-manifest.json'), json.dumps(record, indent=2).encode())
     return verify_archive(output)
 
 
 def main():
+    from research_cli import tolerate_console_encoding
+    tolerate_console_encoding()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('init-config', help='Create blank private config only if missing; never overwrite')

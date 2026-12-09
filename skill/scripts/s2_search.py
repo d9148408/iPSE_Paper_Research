@@ -23,10 +23,13 @@ Semantic Scholar (S2) 論文搜尋與下載工具
 from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from s2_access import S2Access
 from s2_fallback import add_arguments, validate_fallback, run_fallback
+from research_records import display_authors
 from research_common import service_error_types
 ACCESS = S2Access()
 from research_common import (selector_text, metadata_object, metadata_records, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
-                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
+                             pdf_path, cached_pdf, save_pdf, checked_download, run_cli, doi_path)
+from research_common import page_error_types, DEFERRED_RETRIES
+from s2_fallback import failure_record
 import os
 import re
 import json
@@ -38,7 +41,7 @@ from pathlib import Path
 from env_loader import load_env
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
-load_env()
+load_env(strict=False)  # reported by configure_common
 S2_API_KEY   = os.environ.get("S2_API_KEY", "")  # 可選；匿名模式不改寫此值
 S2_SEARCH    = "https://api.semanticscholar.org/graph/v1/paper/search/bulk"  # Bulk endpoint; availability depends on authentication and rate limits
 S2_PAPER     = "https://api.semanticscholar.org/graph/v1/paper/{paper_id}"
@@ -68,38 +71,49 @@ def _parse_paper(p: dict) -> dict:
     if not p.get("paperId") or not p.get("title"):
         raise ResearchError("S2 article metadata lacks paperId or title")
     """將 S2 API 回傳的 paper 物件轉為標準格式。"""
-    authors = p.get("authors", [])
-    author_names = [a["name"].strip() for a in authors[:5]
+    # S2 sends null for fields it lacks; read each one by its expected type.
+    def typed(value, kind, default):
+        # bool is an int subclass; a count must not be True or False.
+        if isinstance(value, bool) != (kind is bool):
+            return default
+        return value if isinstance(value, kind) else default
+
+    def text(value):
+        return value.strip() if isinstance(value, str) else ""
+
+    authors = typed(p.get("authors"), list, [])
+    author_names = [a["name"].strip() for a in authors
                         if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
 
-    ext_ids  = p.get("externalIds") or {}
-    arxiv_id = ext_ids.get("ArXiv", "")
-    doi      = ext_ids.get("DOI", "")
+    ext_ids  = typed(p.get("externalIds"), dict, {})
+    arxiv_id = text(ext_ids.get("ArXiv"))
+    doi      = text(ext_ids.get("DOI"))
 
-    oa_pdf = p.get("openAccessPdf") or {}
-    pdf_url = oa_pdf.get("url", "")
+    oa_pdf = typed(p.get("openAccessPdf"), dict, {})
+    pdf_url = text(oa_pdf.get("url"))
     # 若無 OA PDF 但有 ArXiv ID，補上 ArXiv PDF
     if arxiv_id and (not pdf_url or "doi.org/" in pdf_url):
         pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
 
-    tldr = p.get("tldr") or {}
+    tldr = typed(p.get("tldr"), dict, {})
+    journal = typed(p.get("journal"), dict, {})
+    year = p.get("year")
 
     return {
         "paper_id":    p.get("paperId", ""),
         "title":       p.get("title", "N/A"),
         "authors":     author_names,
         "authors_complete": bool(author_names) and len(author_names) == len(authors),
-        "authors_truncated": len(authors) > 5,
-        "year":        p.get("year", "N/A"),
-        "venue":       p.get("venue") or (p.get("journal") or {}).get("name", "N/A"),
+        "year":        year if isinstance(year, (int, str)) and not isinstance(year, bool) and year != "" else "N/A",
+        "venue":       text(p.get("venue")) or text(journal.get("name")) or "N/A",
         "doi":         doi,
         "arxiv_id":    arxiv_id,
-        "citations":   p.get("citationCount", 0),
-        "influential": p.get("influentialCitationCount", 0),
-        "is_oa":       p.get("isOpenAccess", False),
-        "fields":      p.get("fieldsOfStudy") or [],
-        "abstract":    p.get("abstract", ""),
-        "tldr":        tldr.get("text", ""),
+        "citations":   typed(p.get("citationCount"), int, 0),
+        "influential": typed(p.get("influentialCitationCount"), int, 0),
+        "is_oa":       typed(p.get("isOpenAccess"), bool, False),
+        "fields":      [f for f in typed(p.get("fieldsOfStudy"), list, []) if isinstance(f, str)],
+        "abstract":    text(p.get("abstract")),
+        "tldr":        text(tldr.get("text")),
         "pdf_url":     pdf_url,
         "s2_url":      f"https://www.semanticscholar.org/paper/{p.get('paperId', '')}",
         "arxiv_url":   f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
@@ -125,36 +139,48 @@ def search_papers(query: str, count: int = 10, year: str = None,
         params.update(limit=min(count, 100), offset=0)
     else:
         params["sort"] = "citationCount:desc"
-    papers, seen_tokens, total = [], set(), 0
-    while len(papers) < count:
-        data = _get_with_retry(endpoint, params)
-        total = data.get("total", total)
-        batch = metadata_records(data, "data")
-        papers.extend(_parse_paper(p) for p in batch)
-        if not batch or len(papers) >= count:
-            break
-        if relevance:
-            if "next" not in data:
+    papers, seen_tokens, total, failure = [], set(), 0, None
+    try:
+        while len(papers) < count:
+            data = _get_with_retry(endpoint, params)
+            total = data.get("total", total)
+            batch = metadata_records(data, "data")
+            # A bulk page holds up to 1000 rows; parse only the ones requested.
+            papers.extend(_parse_paper(p) for p in batch[:count - len(papers)])
+            if not batch or len(papers) >= count:
                 break
-            next_offset = data["next"]
-            if next_offset <= params["offset"]:
-                raise ResearchError("S2 returned a non-advancing pagination offset")
-            params.update(offset=next_offset, limit=min(100, count-len(papers)))
-        else:
-            token = data.get("token")
-            if not token:
-                break
-            if token in seen_tokens:
-                raise ResearchError("S2 returned a repeated pagination token")
-            seen_tokens.add(token)
-            params["token"] = token
-        time.sleep(1)
-    return {"total": total, "results": papers[:count], "sort": sort}
+            if relevance:
+                if "next" not in data:
+                    break
+                next_offset = data["next"]
+                if next_offset <= params["offset"]:
+                    raise ResearchError("S2 returned a non-advancing pagination offset")
+                params.update(offset=next_offset, limit=min(100, count-len(papers)))
+            else:
+                token = data.get("token")
+                if not token:
+                    break
+                if token in seen_tokens:
+                    raise ResearchError("S2 returned a repeated pagination token")
+                seen_tokens.add(token)
+                params["token"] = token
+            time.sleep(1)
+    except page_error_types() as error:
+        if not papers:
+            raise
+        failure = error
+    result = {"total": total, "results": papers[:count], "sort": sort}
+    if failure:
+        result["incomplete"] = (f"S2 在取得 {len(result['results'])} 筆後失敗，結果不完整："
+                                + safe_error(failure))
+        result["failure"] = failure
+        print("  ⚠️  " + result["incomplete"])
+    return result
 
 
 def get_paper_by_doi(doi: str) -> dict:
     """透過 DOI 查詢單篇論文詳情。"""
-    url  = S2_PAPER.format(paper_id=f"DOI:{doi}")
+    url  = S2_PAPER.format(paper_id=f"DOI:{doi_path(doi)}")
     data = _get_with_retry(url, {"fields": FIELDS})
     require_doi(doi, (data.get("externalIds") or {}).get("DOI"))
     result = _parse_paper(data)
@@ -195,8 +221,7 @@ def print_results(data: dict):
         inf_tag = f"🔥 影響引用 {r['influential']}" if r["influential"] > 0 else ""
         print(f"\n[{i}] {r['title']}")
         authors = r['authors']
-        author_text = ', '.join(authors) if isinstance(authors, list) else authors
-        author_text = (author_text or 'N/A') + (' et al.' if r.get('authors_truncated') else '')
+        author_text = display_authors(authors) or 'N/A'
         print(f"    作者    : {author_text}")
         print(f"    來源    : {r['venue']}  ({r['year']})")
         print(f"    DOI     : {r['doi']}")
@@ -319,7 +344,7 @@ def search_scrapling(query: str, count: int = 10, year: str = None) -> dict:
 
         # 作者
         authors_el = item.css('[data-test-id="author-list"] a') or item.css('.cl-paper-authors a')
-        authors = [selector_text(a, "").strip() for a in list(authors_el)[:5]
+        authors = [selector_text(a, "").strip() for a in authors_el
                    if selector_text(a, "").strip()]
 
         # 年份 / 期刊
@@ -342,7 +367,6 @@ def search_scrapling(query: str, count: int = 10, year: str = None) -> dict:
             "title":       title,
             "authors":     authors,
             "authors_complete": bool(authors) and len(authors) == len(authors_el),
-            "authors_truncated": len(authors_el) > 5,
             "year":        pub_year,
             "venue":       "N/A",
             "doi":         "",
@@ -384,7 +408,7 @@ def _parse_s2_next_data(page, count: int) -> list:
                     if arxiv_id and (not pdf_url or "doi.org/" in pdf_url):
                         pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
                     authors  = p.get("authors", [])
-                    author_str = [a["name"].strip() for a in authors[:5]
+                    author_str = [a["name"].strip() for a in authors
                         if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
                     tldr = (p.get("tldr") or {})
                     results.append({
@@ -392,7 +416,6 @@ def _parse_s2_next_data(page, count: int) -> list:
                         "title":       p.get("title", "N/A"),
                         "authors":     author_str,
                         "authors_complete": bool(author_str) and len(author_str) == len(authors),
-                        "authors_truncated": len(authors) > 5,
                         "year":        str(p.get("year", "N/A")),
                         "venue":       p.get("venue", "N/A") or "",
                         "doi":         doi,
@@ -500,8 +523,9 @@ def main():
             raise
         run_fallback(args, error)
         return
+    failure = data.pop('failure', None)
     if not args.scrapling:
-        STATE['provider_evidence']['s2']['status'] = 'ok'
+        STATE['provider_evidence']['s2']['status'] = 'incomplete' if failure else 'ok'
         STATE['provider_evidence']['effective_sources'] = ['s2_search']
     if args.doi:
         print_results(data)
@@ -531,6 +555,18 @@ def main():
             for r in no_pdf:
                 print(f"   - {r['title'][:60]} | DOI: {r.get('doi','')}")
         print(f"\n✅ 下載完成：{success}/{len(has_pdf) + len(no_pdf)} 篇")
+
+    if failure:
+        # S2's rows are saved and downloaded above; never record them as complete.
+        evidence = STATE['provider_evidence']
+        evidence['s2'].update(incomplete=data['incomplete'], error=failure_record(failure),
+                              deferred_retries=list(DEFERRED_RETRIES))
+        if not args.fallback_sources:
+            raise ResearchError(data['incomplete'])
+        try:
+            run_fallback(args, failure, partial=True)
+        finally:
+            evidence['effective_sources'] = sorted({*evidence.get('effective_sources', []), 's2_search'})
 
 
 if __name__ == "__main__":

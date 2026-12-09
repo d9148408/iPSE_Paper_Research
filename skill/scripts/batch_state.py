@@ -122,8 +122,8 @@ def validate_saved_batch(report, sources):
         for entry in history:
             if 'exit_code' in entry:
                 require(type(entry['exit_code']) is int, 'job.history.exit_code')
-        if 'extra_arguments' in job:
-            require(string_list(job['extra_arguments']), 'job.extra_arguments')
+        # Only in-memory fallback jobs carry arguments; saved batches never do.
+        require(job.get('extra_arguments', []) == [], 'job.extra_arguments')
         if job.get('result') is not None:
             validate_result(job['result'])
         for key in ('origin_cooldowns', 'fallback_cooldowns'):

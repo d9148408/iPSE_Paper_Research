@@ -6,6 +6,7 @@
 | `README.md` | 完整功能、來源比較、安裝與操作入口 | 納入 |
 | `requirements.txt`、`requirements-dev.txt` | 引用技能內固定版本的 runtime／回歸依賴入口 | 納入 |
 | `docs/` | API 申請設定、開發流程與資料分工 | 納入 |
+| `.github/` | 離線回歸測試的 GitHub Actions 設定 | 納入 |
 | `reports/` | 經整理、去除私密資訊的複審報告 | 納入 |
 | `dist/2.2.3/` 至 `dist/2.2.7/` 及五版分享 ZIP | 原版基線與目前發行、通用安裝指南 | 納入 |
 | `dist/` 其他歷史內容 | 舊版發行證據；保留原檔案及路徑 | 忽略 |

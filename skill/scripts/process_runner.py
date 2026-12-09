@@ -10,6 +10,8 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 
 class _WindowsJob:
@@ -68,8 +70,30 @@ class _WindowsJob:
 
 
 def run_tree(command, timeout, *, env=None, cwd=None):
-    """Return CompletedProcess; TimeoutExpired contains the final partial logs."""
-    job, process = None, None
+    """Return CompletedProcess; TimeoutExpired contains the final partial logs.
+
+    The child's own exit decides completion, not the end of its output: a
+    descendant left running may hold the pipes open, and is stopped once the
+    child has exited. Waiting in short slices also lets Ctrl+C act promptly.
+    """
+    job, process, readers = None, None, []
+    output = {'stdout': [], 'stderr': []}
+
+    def read(stream, key):
+        try:
+            output[key].append(stream.read())
+        except (OSError, ValueError):
+            pass
+
+    def stop_tree():
+        try:
+            if job:
+                job.terminate()
+            elif process:
+                _kill_group(process)
+        except OSError:
+            pass
+
     try:
         if os.name == 'nt':
             job = _WindowsJob()
@@ -79,30 +103,51 @@ def run_tree(command, timeout, *, env=None, cwd=None):
                 stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
                 creationflags=subprocess.CREATE_NO_WINDOW, env=env, cwd=cwd)
             job.assign(process)
-            handshake = 'start\n'
+            try:
+                process.stdin.write('start\n')
+                process.stdin.close()
+            except OSError:
+                pass  # The worker already exited; its exit code tells why.
         else:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
                 start_new_session=True, env=env, cwd=cwd)
-            handshake = None
-        try:
-            stdout, stderr = process.communicate(input=handshake, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            if job:
-                job.terminate()
-            else:
-                _kill_group(process)
-            stdout, stderr = process.communicate(timeout=5)
-            raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr) from None
+        readers = [threading.Thread(target=read, args=(process.stdout, 'stdout'), daemon=True),
+                   threading.Thread(target=read, args=(process.stderr, 'stderr'), daemon=True)]
+        for reader in readers:
+            reader.start()
+        deadline = time.monotonic() + timeout
+        timed_out = False
+        while process.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            try:
+                process.wait(timeout=min(1.0, remaining))
+            except subprocess.TimeoutExpired:
+                pass
+        stop_tree()  # also releases pipes held by lingering descendants
+        if timed_out:
+            process.wait(timeout=5)
+        for reader in readers:
+            reader.join(timeout=5)
+        stdout, stderr = ''.join(output['stdout']), ''.join(output['stderr'])
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     finally:
+        stop_tree()
         if job:
             job.close()
-        elif process:
-            _kill_group(process)
         if process and process.poll() is None:
             process.kill()
-            process.communicate(timeout=5)
+            process.wait(timeout=5)
+        for stream in (process.stdout, process.stderr) if process else ():
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
 
 
 def _kill_group(process):

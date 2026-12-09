@@ -154,18 +154,18 @@ class ProviderRepairs222(unittest.TestCase):
         self.assertIn('Chen, Mei, Patel, Asha', self.stdout.getvalue())
         self.assertNotIn("['Chen", self.stdout.getvalue())
 
-    def test_arxiv_atom_retains_cap_and_reports_missing_names(self):
+    def test_arxiv_atom_keeps_all_names_and_reports_missing_ones(self):
         many = [f'Surname{i}, Given{i}' for i in range(7)]
         for route in ('id', 'default', 'api'):
-            for names, expected in ((many, many[:5]), (['Chen, Mei', ' '], ['Chen, Mei']), ([], [])):
+            for names, expected, complete in ((many, many, True), (['Chen, Mei', ' '], ['Chen, Mei'], False), ([], [], False)):
                 with self.subTest(route=route, names=names):
                     report, folder, _ = self.arxiv(names, route)
-                    self.assert_authors(report, folder, expected, complete=False)
+                    self.assert_authors(report, folder, expected, complete=complete)
         self.assertIn(' et al.', self.stdout.getvalue())
 
-    def test_arxiv_scrapling_person_links_preserve_boundaries_and_cap(self):
+    def test_arxiv_scrapling_person_links_preserve_boundaries_and_all_names(self):
         cases = [(['Chen, Mei', 'Patel, Asha'], ['Chen, Mei', 'Patel, Asha'], True),
-                 ([f'Surname{i}, Given{i}' for i in range(7)], [f'Surname{i}, Given{i}' for i in range(5)], False),
+                 ([f'Surname{i}, Given{i}' for i in range(7)], [f'Surname{i}, Given{i}' for i in range(7)], True),
                  (['Chen, Mei', ' '], ['Chen, Mei'], False)]
         for names, expected, complete in cases:
             with self.subTest(names=names):
@@ -203,10 +203,10 @@ class ProviderRepairs222(unittest.TestCase):
         report, folder = self.core(['Smith, Alice', ''])
         self.assert_authors(report, folder, ['Smith, Alice'], complete=False)
 
-    def test_core_existing_five_author_limit_remains_explicitly_incomplete(self):
+    def test_core_long_author_list_is_kept_and_shortened_on_screen(self):
         names = [f'Surname{i}, Given{i}' for i in range(7)]
         report, folder = self.core(names)
-        self.assert_authors(report, folder, names[:5], complete=False)
+        self.assert_authors(report, folder, names)
         self.assertIn(' et al.', self.stdout.getvalue())
 
     def test_core_embedded_json_keeps_person_boundaries(self):
@@ -251,12 +251,12 @@ class ProviderRepairs222(unittest.TestCase):
         report, folder = self.ieee([])
         self.assert_authors(report, folder, [], complete=False)
 
-    def test_ieee_html_person_links_preserve_boundaries_and_truncation(self):
+    def test_ieee_html_person_links_preserve_boundaries_and_all_names(self):
         names = NAMES + [f'Surname{i}, Given{i}' for i in range(5)]
         html = '<div class="List-results-items"><h2><a href="/document/123">'+TITLE+'</a></h2><p class="author">'+''.join('<a>'+n+'</a>' for n in names)+'</p></div>'
         with patch.object(StealthyFetcher,'fetch',return_value=Selector(html)):
             report, folder = self.cli(self.modules['ieee_search'],['-q','study','-n','1','--scrapling'])
-        self.assert_authors(report,folder,names[:5],complete=False)
+        self.assert_authors(report,folder,names)
 
     def acl(self,names):
         def get(url,**kwargs):

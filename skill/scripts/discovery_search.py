@@ -1,7 +1,6 @@
 """Crossref/OpenAlex metadata adapters, sharing bounded HTTP and bibliography output."""
 import argparse
 from html import unescape
-from html.parser import HTMLParser
 import json
 import os
 import re
@@ -14,51 +13,13 @@ from research_common import (ResearchError, safe_get, metadata_object, metadata_
 import provider_metadata as metadata
 
 
-class _MetadataText(HTMLParser):
-    """Extract actual HTML/JATS text without treating '< y >' as a tag."""
-    inline_tags = {'i', 'b', 'em', 'strong', 'u', 's', 'sub', 'sup', 'span', 'a',
-                   'small', 'big', 'del', 'ins', 'tt', 'q', 'cite', 'code',
-                   'italic', 'bold', 'sc', 'underline', 'monospace', 'roman',
-                   'styled-content', 'inline-formula', 'tex-math', 'math', 'mi',
-                   'mn', 'mo', 'mrow', 'msub', 'msup', 'msubsup', 'mfrac',
-                   'mtext', 'semantics', 'annotation'}
-    block_tags = {'p', 'div', 'br', 'sec', 'title'}
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-
-    def handle_data(self, data):
-        self.parts.append(data)
-
-    def handle_starttag(self, tag, attrs):
-        # Block boundaries need whitespace; inline tags (sub/sup/italic and
-        # MathML tokens) must not split a scientific symbol or word.
-        name = tag.split(':')[-1]
-        if name in self.block_tags:
-            self.parts.append(' ')
-        elif name not in self.inline_tags and not tag.startswith(('jats:', 'mml:')):
-            self.parts.append(self.get_starttag_text())
-
-    def handle_endtag(self, tag):
-        name = tag.split(':')[-1]
-        if name in self.block_tags:
-            self.parts.append(' ')
-        elif name not in self.inline_tags and not tag.startswith(('jats:', 'mml:')):
-            self.parts.append('</' + tag + '>')
-
-
 def text(value, markup=False):
     if isinstance(value,list):
         value = value[0] if value else ''
     value = str(value or '')
     if markup:
-        parser = _MetadataText()
-        parser.feed(value)
-        parser.close()
-        value = ''.join(parser.parts)
-    else:
-        value = unescape(value)
-    return ' '.join(value.split())
+        return metadata.plain_text(value)
+    return ' '.join(unescape(value).split())
 
 
 def url(value):
@@ -78,7 +39,7 @@ def crossref_record(item):
     record_title = text(metadata.title(item, array=True), markup=True)
     if not record_title or record_title.casefold() == 'n/a':
         raise ResearchError('Article metadata has no usable title')
-    author_names, complete, _ = metadata.names(item.get('author'), key='crossref')
+    author_names, complete = metadata.names(item.get('author'), key='crossref')
     year = None
     for key in ('published','issued','published-online','published-print'):
         parts = metadata.field(object_field(item,key), 'date-parts', list, [])
@@ -106,7 +67,7 @@ def crossref_record(item):
             pdf_links.append(location)
     return {'title':record_title, 'authors':author_names, 'authors_complete':complete,
         'year':year, 'doi':doi, 'journal':text(journals, markup=True),
-        'abstract':text(metadata.field(item, 'abstract', str, ''), markup=True),
+        'abstract':metadata.abstract_text(metadata.field(item, 'abstract', str, '')),
         'url':url(metadata.field(item, 'URL', str, '')) or ('https://doi.org/'+doi if doi else ''),
         'volume':metadata.field(item, 'volume', str, ''),
         'issue':metadata.field(item, 'issue', str, ''), 'pages':metadata.field(item, 'page', str, ''),
@@ -149,7 +110,8 @@ def openalex_record(item):
     primary = object_field(item,'primary_location')
     oa = object_field(item,'best_oa_location')
     biblio = object_field(item,'biblio')
-    return {'title':text(item.get('title') or item.get('display_name')), 'authors':authors,
+    # OpenAlex titles carry <i>, <sub> and similar markup.
+    return {'title':text(item.get('title') or item.get('display_name'), markup=True), 'authors':authors,
         'authors_complete':bool(authors) and len(authors) == len(authorships)
                            and not item.get('is_authors_truncated',False),
         'year':item.get('publication_year'), 'doi':normalize_doi(item.get('doi') or ids.get('doi')),
@@ -216,7 +178,8 @@ def fetch(source, query=None, doi=None, count=5, year=None, sort='relevance', an
     else:
         raw = [data] if doi else metadata_records(data,'results')
         total = 1 if doi else object_field(data,'meta').get('count',len(raw))
-        records = [openalex_record(item) for item in raw[:count]]
+        # One malformed work keeps the others, as for Crossref.
+        records = metadata.parse_items(raw[:count], openalex_record, source + '_search')
     if doi:
         require_doi(doi,records[0].get('doi') if records else None)
     records = [r for r in records if r['title']]

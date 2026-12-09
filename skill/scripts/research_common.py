@@ -23,10 +23,10 @@ from urllib.parse import quote, quote_plus, urlsplit, parse_qs, urljoin, unquote
 import xml.etree.ElementTree as ET
 
 import requests
-from pypdf import PdfReader
-from pypdf.errors import PyPdfError
+from pypdf.errors import DependencyError, PyPdfError
 from pypdf.generic import IndirectObject, DictionaryObject, ArrayObject, StreamObject, NullObject
-from research_identifiers import normalize_doi
+from pdf_evidence import predictor_image_length, read_pdf
+from research_identifiers import normalize_doi, DOI_PREFIX
 from research_cli import explicit_options
 
 
@@ -39,36 +39,80 @@ class InvalidPdfError(ResearchError):
 
 
 DEFERRED_RETRIES = []
+# A server's delay is honoured up to a day; a larger value (or a malformed
+# far-future date) would otherwise block a source for years.
+MAX_RETRY_DEFERRAL = 24 * 3600
 
 
 class RetryDeferred(ResearchError):
     def __init__(self, seconds, message='Server requested a later retry', origin=None):
+        requested = seconds
+        seconds = min(max(0.0, float(seconds)), MAX_RETRY_DEFERRAL) if math.isfinite(float(seconds)) \
+            else MAX_RETRY_DEFERRAL
         self.retry_after = seconds
         self.retry_at = datetime.fromtimestamp(time.time() + seconds, timezone.utc).isoformat()
         self.origin = origin_name(origin) if origin else None
         DEFERRED_RETRIES.append({'retry_after': seconds, 'retry_at': self.retry_at,
+                                **({'requested_retry_after': repr(requested)} if requested != seconds else {}),
                                 **({'origin': self.origin} if self.origin else {})})
         super().__init__(f'{message}; retry_after={seconds:g}s; retry_at={self.retry_at}')
 
 
 SETTINGS = {'max_bytes': 100 * 1024 * 1024, 'version_policy': 'any', 'validation_seconds': 30}
-PDF_VALIDATION_VERSION = 'article-evidence-v5'
+PDF_VALIDATION_VERSION = 'article-evidence-v7'
 _RETRY_NOT_BEFORE = {}
 _PDF_EXPECTED = {}
 _ARTICLE_CONTEXT = ContextVar('article_context', default=None)
 
 
-def safe_error(error) -> str:
-    text = str(error)
+_SECRET_NAMES = r'(?:api[_-]?key|access_token|token|email|authorization|x-amz-signature|signature|policy|key-pair-id)'
+# A URL nested in a query parameter percent-encodes its separators: "token%3Dvalue%26next".
+_EQUALS = r'(?:=|%3[dD])'
+_SECRET_VALUE = r'(?:(?!%26)[^&#\s"\'<>])+'
+
+
+def _mask_known(text):
+    """Mask configured values and credential-bearing download paths."""
     from env_loader import CONFIG_KEYS
     values = {os.environ.get(key, "") for key in CONFIG_KEYS}
     for value in sorted(values - {""}, key=len, reverse=True):
         for form in {value, quote(value, safe=""), quote_plus(value)}:
             text = text.replace(form, "[REDACTED]")
-    text = re.sub(r"https://alm\.wiley\.com/alm/api/v2/download/[^\s\"'<>?]+",
+    return re.sub(r"https://alm\.wiley\.com/alm/api/v2/download/[^\s\"'<>?]+",
                   "https://alm.wiley.com/alm/api/v2/download/[REDACTED]", text)
-    return re.sub(r"(?i)((?:api[_-]?key|access_token|token|email|authorization|x-amz-signature|signature|policy|key-pair-id)=)[^&\s\"'<>]+",
-                  r"\1[REDACTED]", text)
+
+
+def safe_error(error) -> str:
+    """Free-text diagnostics: mask any credential-like assignment."""
+    return re.sub(r'(?i)(' + _SECRET_NAMES + _EQUALS + r')' + _SECRET_VALUE, r'\1[REDACTED]', _mask_known(str(error)))
+
+
+def safe_data(value):
+    """Mask a JSON-compatible structure value by value.
+
+    Bibliographic prose may legitimately say policy=0.9, so assignments are
+    credentials only inside URLs, query strings and URL parameters.
+    """
+    assignment = r'(?i)(' + _SECRET_NAMES + _EQUALS + r')' + _SECRET_VALUE
+    parameter = r'(?i)((?:[?&#]|&amp;|%3F|%26)[\w.\-]*' + _SECRET_NAMES + _EQUALS + r')' + _SECRET_VALUE
+    query_string = r'[^\s=&?]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*'
+
+    def hide(text):
+        return re.sub(assignment, r'\1[REDACTED]', text)
+
+    def mask(item):
+        if isinstance(item, dict):
+            return {mask(key): mask(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [mask(child) for child in item]
+        if isinstance(item, str):
+            item = _mask_known(item)
+            if re.fullmatch(query_string, item):
+                return hide(item)
+            item = re.sub(r'(?i)https?://[^\s"\'<>]+', lambda url: hide(url[0]), item)
+            return re.sub(parameter, r'\1[REDACTED]', item)
+        return item
+    return mask(json.loads(json.dumps(value, ensure_ascii=False, default=str)))
 
 
 class SafeResponse:
@@ -134,6 +178,23 @@ class SafeResponse:
         self._response.close()
 
 
+def oa_locations(data):
+    """Unpaywall locations that are objects, with text-only URL fields.
+
+    "oa_locations": null, a non-object entry or a non-text URL is skipped,
+    so that one malformed location cannot end a batch.
+    """
+    raw = [data.get('best_oa_location'), *(data.get('oa_locations') or [])] if isinstance(data, dict) else []
+    found = []
+    for location in raw:
+        if not isinstance(location, dict):
+            continue
+        location = {key: value for key, value in location.items()
+                    if not key.startswith('url') or isinstance(value, str)}
+        found.append(location)
+    return found
+
+
 def metadata_object(payload, *path):
     value = payload
     for key in path:
@@ -163,6 +224,18 @@ def selector_text(nodes, default=''):
     node = nodes if hasattr(nodes, 'attrib') else nodes[0]
     value = ''.join(node.xpath('.//text()').getall())
     return re.sub(r'\s+', ' ', value).strip() or default
+
+
+def clean_doi(value):
+    """Drop a resolver or doi: prefix and any URL percent-encoding."""
+    value = str(value or '').strip()
+    bare = re.sub(DOI_PREFIX, '', value)
+    return unquote(bare)
+
+
+def doi_path(doi):
+    """DOI as a URL path: a raw # or ? would cut the identifier short."""
+    return quote(clean_doi(doi), safe='/():;')
 
 
 def require_doi(requested, resolved):
@@ -228,12 +301,38 @@ def validate_count(function):
                 limit = 100
             if limit and count > limit:
                 raise ResearchError(f'count exceeds supported maximum {limit}')
-        return function(*args, **kwargs)
+        result = function(*args, **kwargs)
+        if function.__name__ == 'search_scrapling' and function.__module__ != 'gscholar_search':
+            _note_first_page(result, count)
+        return result
     return wrapped
+
+
+def _note_first_page(result, count):
+    """Scrapling search routes read one results page; say so when it held fewer than asked.
+
+    Following further pages would multiply requests to publisher sites, so a
+    short list is reported instead. The site may simply have fewer matches.
+    """
+    rows = result.get('results') if isinstance(result, dict) else result
+    if not count or not isinstance(rows, list) or len(rows) >= count:
+        return
+    note = {'requested': count, 'returned': len(rows),
+            'reason': 'Scrapling mode reads the first results page only; more matches may exist. '
+                      'Use the API mode for a longer list.'}
+    print(f"  ℹ️  Scrapling：第一個結果頁只取得 {len(rows)} / {count} 筆"
+          f"（Scrapling reads the first results page only）")
+    from research_cli import STATE
+    if STATE:
+        STATE.setdefault('provider_evidence', {})['first_page_only'] = note
 
 
 def validate_cli(parser, args, module):
     """Reject conflicting modes and flags whose semantics the route cannot honor."""
+    if getattr(args, 'doi', None):
+        args.doi = clean_doi(args.doi)
+        if not args.doi:
+            parser.error('--doi has no identifier after the doi.org or doi: prefix')
     values = vars(args)
     selected = [name for name in ('query', 'doi', 'pmid', 'arxiv_id', 'daily', 'title', 'list_venues') if values.get(name)]
     if len(selected) > 1:
@@ -337,12 +436,27 @@ def _no_implicit_auth(request):
     return request
 
 
+# SpringerLink serves even open-access PDFs through idp.springer.com, which needs
+# the parent-domain cookies set on the way. This is the only cookie that may cross
+# an origin: these two hosts, over HTTPS, for the length of one redirect chain.
+_HANDSHAKE_HOSTS = frozenset({'link.springer.com', 'idp.springer.com'})
+_HANDSHAKE_DOMAIN = 'springer.com'
+
+
+def _in_handshake(url):
+    scheme, host, port = _origin(url)
+    return scheme == 'https' and port == 443 and host in _HANDSHAKE_HOSTS
+
+
 def redirect_request(requester, url, **kwargs):
     """Follow redirects explicitly. Credentials never cross an origin boundary."""
     follow = kwargs.pop('allow_redirects', True)
     headers = dict(kwargs.pop('headers', {}) or {})
+    handshake = {}
     for hop in range(11):
         enforce_origin_deadline(url)
+        if handshake and _in_handshake(url):
+            kwargs['cookies'] = {**dict(kwargs.get('cookies') or {}), **handshake}
         if requester in (requests.get, requests.post) and not kwargs.get('auth'):
             kwargs['auth'] = _no_implicit_auth
         from http_state import arxiv_api_slot, is_arxiv_api
@@ -358,12 +472,23 @@ def redirect_request(requester, url, **kwargs):
             if isinstance(error, requests.RequestException):
                 raise
             raise ResearchError('ArXiv request scheduling failed: ' + safe_error(error)) from None
+        if _in_handshake(url):
+            # curl_cffi wraps the jar and keeps Domain= without a leading dot.
+            cookies = getattr(response, 'cookies', None)
+            handshake.update((cookie.name, cookie.value) for cookie in getattr(cookies, 'jar', cookies) or ()
+                             if cookie.domain.lstrip('.') == _HANDSHAKE_DOMAIN)
         location = response.headers.get('Location')
         if not follow or response.status_code not in {301, 302, 303, 307, 308} or not location:
             return response
         if hop == 10:
             response.close()
             raise ResearchError('Too many redirects')
+        # Header values arrive decoded as Latin-1; a server that sends a raw
+        # UTF-8 path would otherwise be percent-encoded twice (as requests does).
+        try:
+            location = location.encode('latin-1').decode('utf-8')
+        except UnicodeError:
+            pass
         next_url = urljoin(url, location)
         if urlsplit(next_url).scheme not in {'http', 'https'} or urlsplit(next_url).username:
             response.close()
@@ -433,7 +558,7 @@ def safe_session_get(session, url, **kwargs):
 
 
 def _retry_request(requester, url, **kwargs):
-    """Bounded GET retries; never shorten a provider's Retry-After."""
+    """Bounded retries of a read request; never shorten a provider's Retry-After."""
     kwargs.setdefault('stream', True)
     kwargs.setdefault('timeout', 30)
     enforce_origin_deadline(url)
@@ -487,9 +612,9 @@ def safe_get(*args, **kwargs):
 
 
 def safe_post(*args, **kwargs):
+    # Only read-only search queries are posted, so they may be retried like GET.
     try:
-        kwargs.setdefault('stream', True)
-        return SafeResponse(redirect_request(requests.post, *args, **kwargs))
+        return _retry_request(requests.post, *args, **kwargs)
     except requests.RequestException as error:
         raise type(error)(safe_error(error)) from None
 
@@ -524,16 +649,24 @@ def pdf_path(output_dir: Path, title: str, identity: str) -> Path:
     identity = str(identity).strip()
     digest = sha256(identity.encode()).hexdigest()[:16]
     display_identity = safe_error(identity)
-    title = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "_", safe_error(title or "paper")).strip(" .")[:65] or "paper"
+    # The whole title is the identity evidence; the file name uses a shortened,
+    # file-safe copy ("Bridges_ Reformulating…Recog") that would not match it.
+    full_title = str(title or '').strip()
+    title = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "_", safe_error(title or "paper")).strip(" .")[:65]
+    # Most file systems allow 255 bytes per name and the sidecar adds ".json";
+    # cap by UTF-8 bytes so that CJK titles leave room for the rest of the name.
+    title = title.encode('utf-8')[:120].decode('utf-8', 'ignore').strip(" .") or "paper"
     tag = re.sub(r"[^\w.-]+", "_", display_identity, flags=re.UNICODE)[:35].strip(" ._") or "article"
     path = Path(output_dir) / f"{title}__{tag}-{digest}.pdf"
-    expected = {'title': title, 'identity': identity}
+    expected = {'title': full_title, 'identity': identity}
     _PDF_EXPECTED[str(path)] = expected
     # Titles are display metadata, while the exact identifier defines the work.
     # Discover older names only in this directory; no persistent index or rename
     # is needed. A filename match alone never establishes a cache hit.
     try:
-        alternatives = sorted((p for p in Path(output_dir).glob(f'*__{tag}-{digest}.pdf') if p != path),
+        # Compare names exactly: Windows paths compare equal regardless of case,
+        # which would hide the stored file when only a title's case changed.
+        alternatives = sorted((p for p in Path(output_dir).glob(f'*__{tag}-{digest}.pdf') if p.name != path.name),
                               key=lambda p: p.name)
         for candidate in [path, *alternatives] if alternatives else []:
             sidecar = candidate.with_suffix('.pdf.json')
@@ -564,8 +697,7 @@ def pdf_info(data: bytes) -> dict:
         raise InvalidPdfError('PDF exceeds configured byte limit')
     if not data.startswith(b'%PDF-'):
         raise InvalidPdfError('Response is not a PDF (signature mismatch)')
-    try:
-        reader = PdfReader(BytesIO(data), strict=True)
+    def check(reader):
         if reader.is_encrypted:
             raise InvalidPdfError('Encrypted PDF cannot be verified')
         pages = len(reader.pages)
@@ -604,7 +736,15 @@ def pdf_info(data: bytes) -> dict:
                         raise InvalidPdfError('PDF decoded stream limit exceeded')
                     if not decoder.eof:
                         raise InvalidPdfError('Truncated Flate stream')
-                decoded_bytes += len(value.get_data())
+                try:
+                    length = predictor_image_length(value)
+                    decoded_bytes += len(value.get_data()) if length is None else length
+                except DependencyError:
+                    # JBIG2 scans need an external binary. Page images play no
+                    # part in structure or identity evidence; bound raw bytes.
+                    if value.get('/Subtype') != '/Image':
+                        raise
+                    decoded_bytes += len(raw)
                 if decoded_bytes > 256 * 1024 * 1024:
                     raise InvalidPdfError('PDF decoded stream limit exceeded')
             if isinstance(value, DictionaryObject):
@@ -621,6 +761,10 @@ def pdf_info(data: bytes) -> dict:
             contents = page.get_contents()
             if contents is not None:
                 _ = contents.operations
+        return pages
+
+    try:
+        pages = read_pdf(data, check)
     except InvalidPdfError:
         raise
     except (PyPdfError, ValueError, TypeError, KeyError, IndexError, OSError, zlib.error, RecursionError) as error:
@@ -724,6 +868,37 @@ def version_allowed(version):
     return SETTINGS['version_policy'] == 'any' or SETTINGS['version_policy'] == version
 
 
+def _read_existing(path):
+    """Outlast a scanner or viewer that briefly holds the file on Windows."""
+    for delay in (*_FILE_RETRY_DELAYS, None):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if delay is None or sys.platform != 'win32':
+                raise
+            time.sleep(delay)
+
+
+def _preserve_replaced(path, data):
+    """Keep a different file already at path: it may be annotated or another version."""
+    if path.is_symlink() or not path.is_file():
+        return
+    existing = _read_existing(path)
+    if existing == data:
+        return
+    mark = '.previous-' + sha256(existing).hexdigest()[:8]
+    stem = path.stem[:max(40, len(path.stem) - len(mark))]
+    for number in range(1, 100):
+        backup = path.with_name(stem + mark + (f'-{number}' if number > 1 else '') + '.pdf')
+        if not backup.exists():
+            _atomic_write(backup, existing)
+        elif not backup.is_file() or backup.read_bytes() != existing:
+            continue
+        print(f'  ℹ️  原有檔案內容不同，已另存為：{backup.name}')
+        return
+    raise ResearchError('Could not keep a copy of the existing PDF; it was not replaced')
+
+
 def save_pdf(data: bytes, path: Path, source_url="", identity="", provenance=None) -> dict:
     from research_records import publication_version
     from research_cli import METADATA
@@ -763,15 +938,16 @@ def save_pdf(data: bytes, path: Path, source_url="", identity="", provenance=Non
             stream.write(data)
         info = validate_pdf_file(temporary, expected)
         validation = info['validation']
-        if validation['identity_status'] == 'identity_mismatch' or validation['document_kind'] == 'supplement':
-            raise InvalidPdfError('PDF is a different article or supplementary material')
+        if validation['identity_status'] == 'identity_mismatch' or validation['document_kind'] in ('supplement', 'notice'):
+            raise InvalidPdfError('PDF is a different article, supplementary material or a correction notice')
         record = {'schema_version': 3, 'validation_version': PDF_VALIDATION_VERSION,
                   'identity_sha256': sha256(str(identity).strip().encode()).hexdigest(), **info,
                   'artifact': path.name, 'requested_id': safe_error(identity),
                   'resolved_id': safe_error(identity) if validation['identity_status'] == 'identity_verified' else '',
                   'source_url': safe_error(source_url), 'saved_at': datetime.now(timezone.utc).isoformat(),
                   'expected': expected, 'provenance': evidence}
-        record = json.loads(safe_error(json.dumps(record, ensure_ascii=False, default=str)))
+        record = safe_data(record)
+        _preserve_replaced(path, data)
         _replace_file(temporary, path)
         _atomic_write(path.with_suffix('.pdf.json'), json.dumps(record, ensure_ascii=False, indent=2).encode())
     finally:
@@ -791,7 +967,11 @@ def _cache_record_shape(record):
     """Validate untrusted sidecar shapes before using nested cache metadata."""
     if not isinstance(record, dict) or type(record.get('schema_version')) is not int or record['schema_version'] != 3:
         return False
-    if record.get('validation_version') != PDF_VALIDATION_VERSION:
+    # Evidence from an earlier validation revision is judged again before use;
+    # evidence from a newer one is not used (a cache miss).
+    revision = re.fullmatch(r'article-evidence-v([1-9]\d*)', str(record.get('validation_version')))
+    if (not isinstance(record.get('validation_version'), str) or not revision
+            or int(revision[1]) > int(PDF_VALIDATION_VERSION.rsplit('v', 1)[1])):
         return False
     if any(not isinstance(record.get(key), str) for key in
            ('artifact', 'requested_id', 'resolved_id', 'source_url', 'saved_at')):
@@ -888,6 +1068,22 @@ def _cached_pdf_record(path: Path, current_expected=None, record=None):
         if not version_allowed(record['provenance']['publication_version']):
             return None
         info = validate_pdf_file(path, record.get('expected', {}))
+        if record['validation_version'] != PDF_VALIDATION_VERSION:
+            # Earlier rules decided about this file. Never reuse that decision:
+            # the unchanged bytes are judged by the current rules, exactly as a
+            # fresh download of them would be.
+            validation = info['validation']
+            if (any(record.get(key) != info.get(key) for key in ('sha256', 'bytes', 'pages'))
+                    or validation.get('structure') != 'valid'
+                    or validation.get('document_kind') != 'article_candidate'
+                    or validation.get('identity_status') not in ('identity_verified', 'needs_review')):
+                return None
+            record = {**record, **info, 'validation_version': PDF_VALIDATION_VERSION,
+                      'earlier_validation_version': record['validation_version'],
+                      'resolved_id': record['requested_id'] if validation['identity_status'] == 'identity_verified' else ''}
+            # What cached_pdf stores: the new judgement against the historical
+            # expectation, before any current metadata is applied below.
+            record['_judged_again'] = dict(record)
         valid = record.get("artifact") == path.name and all(record.get(key) == value for key, value in info.items())
         if valid:
             # Historical evidence proves the stored artifact has not changed;
@@ -908,7 +1104,7 @@ def _cached_pdf_record(path: Path, current_expected=None, record=None):
                 current_info = validate_pdf_file(path, expected)
                 validation = current_info['validation']
                 if (validation['identity_status'] == 'identity_mismatch'
-                        or validation['document_kind'] == 'supplement'
+                        or validation['document_kind'] in ('supplement', 'notice')
                         or any(current_info[key] != info[key] for key in ('sha256', 'bytes', 'pages'))):
                     return None
                 record = {**record, 'expected': expected, 'validation': validation,
@@ -923,6 +1119,15 @@ def cached_pdf(path: Path) -> bool:
     record = _cached_pdf_record(path)
     if record is None:
         return False
+    stored = record.pop('_judged_again', None)
+    if stored:
+        # Using the file, not merely checking it: store the current judgement so
+        # that the earlier decision no longer stands beside the PDF.
+        try:
+            _atomic_write(path.with_suffix('.pdf.json'),
+                          json.dumps(safe_data(stored), ensure_ascii=False, indent=2).encode())
+        except OSError:
+            pass
     _record_artifact(path, record, True)
     return True
 
@@ -1010,7 +1215,7 @@ def download_oa_fallback(doi: str, title: str, output_dir: Path) -> bool:
         require_doi(doi, data.get("doi"))
         if not data.get("is_oa"):
             return False
-        locations = [data.get("best_oa_location") or {}, *(data.get("oa_locations") or [])]
+        locations = oa_locations(data)
         pmc_ids = set()
         for location in locations:
             for field in ("url_for_pdf", "url_for_landing_page", "url"):
@@ -1154,7 +1359,7 @@ def checked_download(function):
             _DOWNLOAD_DEPTH.reset(token)
             if outer:
                 DOWNLOAD_RESULTS.append({'module': function.__module__, 'function': function.__name__,
-                    'title': safe_error(title), 'requested_id': safe_error(identity),
+                    'title': safe_data(title), 'requested_id': safe_error(identity),
                     'resolved_id': (_DOWNLOAD_ARTIFACTS.get()[-1]['resolved_id'] if _DOWNLOAD_ARTIFACTS.get() else paper.get('resolved_id', '')),
                     'artifacts': list(_DOWNLOAD_ARTIFACTS.get()),
                     'status': 'success' if ok else 'unavailable', 'success': ok,
@@ -1165,7 +1370,7 @@ def checked_download(function):
 
 
 def record_unavailable(identity, title='', reason='Article not found'):
-    DOWNLOAD_RESULTS.append({'requested_id': safe_error(identity), 'title': safe_error(title),
+    DOWNLOAD_RESULTS.append({'requested_id': safe_error(identity), 'title': safe_data(title),
                              'resolved_id': '', 'status': 'unavailable', 'success': False, 'reason': reason, 'attempts': [], 'artifacts': []})
 
 
@@ -1187,8 +1392,14 @@ def service_error_types():
     return tuple(types)
 
 
+def page_error_types():
+    """What may end paging early; rows from earlier pages must survive it."""
+    return service_error_types() + (TypeError, AttributeError, KeyError, IndexError)
+
+
 def run_cli(main):
-    from research_cli import finish_run, STATE, METADATA
+    from research_cli import finish_run, STATE, METADATA, tolerate_console_encoding
+    tolerate_console_encoding()
     # Embedded agents may invoke multiple CLIs in one interpreter. An early
     # argparse exit must never finalize a previous invocation's evidence.
     STATE.clear()
@@ -1206,6 +1417,10 @@ def run_cli(main):
                 failure['origin'] = error.origin
         print(json.dumps({'status': 'error', **failure}, ensure_ascii=False), file=sys.stderr)
         exit_code = 2
+    except KeyboardInterrupt:
+        exit_code = 130
+        failure = {'type': 'KeyboardInterrupt', 'message': 'Interrupted before completion'}
+        raise
     except SystemExit as error:
         exit_code = error.code if isinstance(error.code, int) else 2
         if exit_code:
@@ -1215,7 +1430,11 @@ def run_cli(main):
         failure = {'type': type(error).__name__, 'message': safe_error(error)}
         raise
     finally:
-        if DOWNLOAD_RESULTS or '--download' in sys.argv or '-d' in sys.argv:
+        # The parsed options decide, so that abbreviations such as --downl count.
+        options = STATE.get('options') if isinstance(STATE.get('options'), dict) else None
+        requested = (bool(options.get('download')) if options is not None
+                     else '--download' in sys.argv or '-d' in sys.argv)
+        if DOWNLOAD_RESULTS or requested:
             failed = sum(not result['success'] for result in DOWNLOAD_RESULTS)
             succeeded = len(DOWNLOAD_RESULTS) - failed
             status = 'unavailable' if not succeeded else 'partial' if failed else 'ok'

@@ -117,17 +117,18 @@ class ProviderRepairs223(unittest.TestCase):
             for names in (NAMES, ['Alice Smith', 'Bob Jones']):
                 with self.subTest(provider=provider, route=route, names=names):
                     report, _ = self.api_authors(provider, route, names)
-                    self.assert_authors(report, names, True)
+                    # Scholar's list only holds authors with a profile, so it never proves completeness.
+                    self.assert_authors(report, names, provider != 'gscholar_search')
         self.assertIn('Smith, Alice, Jones, Bob', self.stdout.getvalue())
         self.assertNotIn("['Smith", self.stdout.getvalue())
 
-    def test_api_author_cap_missing_names_and_empty_lists_are_incomplete(self):
+    def test_api_long_lists_are_complete_but_missing_and_empty_are_not(self):
         many = [f'Surname{i}, Given{i}' for i in range(7)]
         for provider, route in [('hf_search', 'query'), ('hf_search', 'daily'), ('s2_search', 'query'), ('s2_search', 'doi'), ('gscholar_search', 'serpapi')]:
-            for names, expected in [(many, many[:5]), ([NAMES[0], ' '], [NAMES[0]]), ([], [])]:
+            for names, expected, complete in [(many, many, True), ([NAMES[0], ' '], [NAMES[0]], False), ([], [], False)]:
                 with self.subTest(provider=provider, route=route, names=names):
                     report, _ = self.api_authors(provider, route, names)
-                    self.assert_authors(report, expected, False)
+                    self.assert_authors(report, expected, complete and provider != 'gscholar_search')
         self.assertIn(' et al.', self.stdout.getvalue())
 
     def html(self, provider, names):
@@ -148,29 +149,30 @@ class ProviderRepairs223(unittest.TestCase):
                 self.assert_authors(report, NAMES, True)
         self.assertNotIn("['Smith", self.stdout.getvalue())
 
-    def test_html_caps_and_missing_person_elements_are_incomplete(self):
+    def test_html_long_lists_are_complete_but_missing_elements_are_not(self):
         many = [f'Surname{i}, Given{i}' for i in range(7)]
         for provider in ('hf_search', 's2_search', *PUBLISHERS):
-            for names, expected in [(many, many[:5]), ([NAMES[0], ' '], [NAMES[0]]), ([], [])]:
+            for names, expected, complete in [(many, many, True), ([NAMES[0], ' '], [NAMES[0]], False), ([], [], False)]:
                 with self.subTest(provider=provider, names=names):
                     report, _ = self.html(provider, names)
-                    self.assert_authors(report, expected, False)
+                    self.assert_authors(report, expected, complete)
 
-    def test_s2_embedded_json_author_boundaries_and_caps(self):
-        for names, complete in [(NAMES, True), ([f'Family{i}, Given{i}' for i in range(7)], False), ([NAMES[0], ' '], False)]:
+    def test_s2_embedded_json_author_boundaries_and_all_names(self):
+        for names, complete in [(NAMES, True), ([f'Family{i}, Given{i}' for i in range(7)], True), ([NAMES[0], ' '], False)]:
             payload = {'results': [{'paperId': 'fixture001', 'title': TITLE, 'authors': [{'name': n} for n in names]}]}
             html = '<script id="__NEXT_DATA__">' + json.dumps(payload) + '</script>'
             with self.subTest(names=names), patch.object(StealthyFetcher, 'fetch', return_value=Selector(html)):
                 report, _ = self.cli('s2_search', ['-q', 'study', '-n', '1', '--scrapling'])
-            self.assert_authors(report, [name for name in names[:5] if name.strip()], complete)
+            self.assert_authors(report, [name for name in names if name.strip()], complete)
 
     def test_scholarly_typed_author_names_keep_individual_boundaries(self):
-        for names, complete in [(NAMES, True), ([f'Family{i}, Given{i}' for i in range(7)], False), ([NAMES[0], ' '], False), ([], False)]:
+        # scholarly drops the ellipsis of a truncated list, so its names are never marked complete.
+        for names in (NAMES, [f'Family{i}, Given{i}' for i in range(7)], [NAMES[0], ' '], []):
             sch = Mock()
             sch.search_pubs.return_value = iter([{'bib': {'title': TITLE, 'author': names}}])
             with self.subTest(names=names), patch.dict(sys.modules, scholarly=types.SimpleNamespace(scholarly=sch)), patch.object(self.modules['gscholar_search'], 'SERPAPI_KEY', ''):
                 report, _ = self.cli('gscholar_search', ['-q', 'study', '-n', '1'])
-            self.assert_authors(report, [name for name in names[:5] if name.strip()], complete)
+            self.assert_authors(report, [name for name in names if name.strip()], False)
 
     def crossref(self, authors=None):
         return {'DOI': DOI, 'title': [TITLE], 'author': authors if authors is not None else [{'given':'Alice','family':'Smith'}],
@@ -186,17 +188,17 @@ class ProviderRepairs223(unittest.TestCase):
                     report, _ = self.cli(provider, ['--doi', DOI] if single else ['-q', 'study', '-n', '1'])
                 self.assert_authors(report, ['Alice Smith', 'Catalysis, Research Consortium', 'Bob Jones'], True)
 
-    def test_publisher_crossref_unparseable_authors_and_cap_do_not_claim_complete(self):
-        scenarios = [([{'name':'Group, One'}, {}, None], ['Group, One']),
-                     ([{'name':f'Group, {i}'} for i in range(7)], [f'Group, {i}' for i in range(5)]), ([], [])]
+    def test_publisher_crossref_unparseable_authors_do_not_claim_complete(self):
+        scenarios = [([{'name':'Group, One'}, {}, None], ['Group, One'], False),
+                     ([{'name':f'Group, {i}'} for i in range(7)], [f'Group, {i}' for i in range(7)], True), ([], [], False)]
         for provider in PUBLISHERS:
             for single in (True, False):
-                for authors, expected in scenarios:
+                for authors, expected, complete in scenarios:
                     item = self.crossref(authors)
                     payload = {'message': item if single else {'items': [item], 'total-results': 1}}
                     with self.subTest(provider=provider, single=single, authors=authors), patch.object(requests, 'get', side_effect=lambda url, **kw: response(url, payload)):
                         report, _ = self.cli(provider, ['--doi', DOI] if single else ['-q', 'study', '-n', '1'])
-                    self.assert_authors(report, expected, False)
+                    self.assert_authors(report, expected, complete)
 
     def publisher_pdf(self, provider, kind='ok', native=False, version='any'):
         self.C._RETRY_NOT_BEFORE.clear()
