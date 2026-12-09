@@ -110,10 +110,13 @@ def load_env(strict: bool = True) -> None:
             raise ConfigError(LOAD_ERROR) from None
         return
     LOAD_ERROR = None
+    # The first non-empty, usable assignment of a key wins; an empty template
+    # line or a placeholder does not hide a value set further down.
+    # research_capabilities.inspect_config applies the same rule.
     values: dict[str, str] = {}
     for line in lines:
         parsed = _parse_env_line(line)
-        if not parsed or parsed[1] is None:
+        if not parsed or not parsed[1]:
             continue
         key, value = parsed
         if key in CONFIG_KEYS:

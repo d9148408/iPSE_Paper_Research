@@ -4,7 +4,7 @@ These tests read the pin files and inspect installed signatures only.
 They make no network request and launch no browser.
 """
 from importlib import metadata
-import inspect
+import ast
 from pathlib import Path
 import unittest
 
@@ -34,6 +34,17 @@ def pins(name):
     return found
 
 
+def stealthy_fetch_calls():
+    """(script, {keyword: literal value}) for every StealthyFetcher.fetch call."""
+    calls = []
+    for path in sorted(SCRIPTS.glob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'fetch'
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == 'StealthyFetcher'):
+                calls.append((path.name, {k.arg: ast.literal_eval(k.value) for k in node.keywords}))
+    return calls
+
+
 def numbers(version):
     return tuple(int(part) for part in version.split('.')[:3])
 
@@ -55,6 +66,11 @@ class ScraplingPins229(unittest.TestCase):
         lock = pins('requirements-lock.txt')
         self.assertEqual(numbers(lock['playwright'])[:2], numbers(lock['patchright'])[:2])
 
+    def test_cloudflare_solving_is_never_requested(self):
+        # A source scan: it must run even where Scrapling is not installed.
+        for path in SCRIPTS.glob('*.py'):
+            self.assertNotIn('solve_cloudflare', path.read_text(encoding='utf-8'), path.name)
+
 
 class ScraplingApi229(unittest.TestCase):
     def setUp(self):
@@ -68,15 +84,19 @@ class ScraplingApi229(unittest.TestCase):
     def test_installed_scrapling_is_a_0_5_release(self):
         self.assertEqual(numbers(metadata.version('scrapling'))[:2], (0, 5))
 
-    def test_stealthy_fetch_accepts_the_arguments_the_providers_pass(self):
-        parameters = inspect.signature(self.fetcher.fetch).parameters
-        accepts_any = any(p.kind is p.VAR_KEYWORD for p in parameters.values())
-        for name in ('headless', 'network_idle', 'timeout'):
-            self.assertTrue(name in parameters or accepts_any, name)
-
-    def test_cloudflare_solving_is_never_requested(self):
-        for path in SCRIPTS.glob('*.py'):
-            self.assertNotIn('solve_cloudflare', path.read_text(encoding='utf-8'), path.name)
+    def test_stealthy_fetch_options_exist_in_the_installed_schema(self):
+        # fetch(url, **kwargs) accepts any keyword, and its validator ignores
+        # unknown ones, so check each provider option against the option schema.
+        from scrapling.engines._browsers._validators import StealthConfig, validate
+        calls = stealthy_fetch_calls()
+        self.assertGreaterEqual(len({script for script, _ in calls}), 5)
+        for script, options in calls:
+            with self.subTest(script=script):
+                self.assertTrue(options, script)
+                self.assertLessEqual(set(options), set(StealthConfig.__struct_fields__))
+                config = validate(dict(options), StealthConfig)
+                for name, value in options.items():
+                    self.assertEqual(getattr(config, name), value, name)
 
     def test_selector_css_reads_fixture_html(self):
         page = self.selector('<div class="r"><a href="/x">Title</a></div>')
