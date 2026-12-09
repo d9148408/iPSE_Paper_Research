@@ -3,7 +3,7 @@ name: ipse-paper-research
 description: "Search academic papers and retrieve legally accessible PDFs across scholarly providers; manage this toolkit's configuration, bibliography exports, batches, and installation."
 ---
 
-# iPSE Paper Research 2.2.10
+# iPSE Paper Research 2.2.11
 
 本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
 
@@ -69,7 +69,7 @@ Prefer official APIs and OA sources. Download subscription content only with con
 
 - All result counts must be positive. Current CLI limits: Elsevier/IEEE 25; HF/Springer 50; CORE/Wiley/T&F 100; ArXiv XML API 100 and Scrapling 50; S2 relevance 1000. These are supported retrieval limits, not guarantees that the provider returns that many records.
 - Search/identifier modes and transport/API modes cannot conflict. Single-article lookups reject search-only filters, counts and sort flags.
-- Scrapling search modes read the first results page only (Google Scholar follows its next-page links). When that page holds fewer rows than requested, the run says so and `provider_evidence.first_page_only` records the counts; the site may simply have fewer matches. Use the API mode for a longer list.
+- Scrapling search modes read the first results page only (Google Scholar follows its next-page links). When that page holds fewer rows than requested, the run says so and `provider_evidence.first_page_only` records the counts; the site may simply have fewer matches. Use the API mode for a longer list. When the ACL search page has no usable rows, `--scrapling` runs the standard search instead and records `provider_evidence.transport_fallback`; that result is not first-page-only.
 - CORE Scrapling rejects `--year`; use API mode. S2 Scrapling rejects `--field` and citation sorting. ArXiv Scrapling rejects date sorting. Elsevier Scrapling rejects nondefault sort and pagination start. HF daily mode uses API and rejects `--scrapling`.
 - DOI/PMID/ArXiv-ID metadata uses the provider API even when an optional PDF transport is selected. `--scrapling` on a single article requires `--download` and a supported transport; S2 has no separate single-article Scrapling transport. PubMed PDF transport remains NLM Cloud in both modes. Unpaywall `--scrapling` selects download transport only.
 - Springer `--oa`, `--meta` and `--scrapling` are mutually exclusive; explicit API modes require their configured key. The selected mode is also used for dispatch and displayed labels.

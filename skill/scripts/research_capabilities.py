@@ -39,7 +39,7 @@ DOI_SOURCES = {name for name, spec in PROVIDERS.items() if 'doi' in spec['modes'
 def inspect_config():
     """Return a public diagnosis and a private values mapping for local planning."""
     from env_loader import ENV_FILE
-    values, issues = {}, []
+    values, issues, seen = {}, [], set()
     state = 'ok'
     try:
         lines = ENV_FILE.read_text(encoding='utf-8-sig').splitlines()
@@ -55,14 +55,19 @@ def inspect_config():
             issues.append({'line':number, 'code':'invalid_assignment'})
         elif parsed[0] not in CONFIG_KEYS:
             issues.append({'line':number, 'code':'unknown_setting'})
-        elif parsed[0] in values:
-            issues.append({'line':number, 'code':'duplicate_setting'})
-        elif parsed[1] is None:
-            # Placeholder text or an unmatched quote: not loaded, counts as blank.
-            issues.append({'line':number, 'code':'unusable_value'})
-            values[parsed[0]] = ''
         else:
-            values[parsed[0]] = parsed[1]
+            key, value = parsed
+            if key in seen:
+                issues.append({'line':number, 'code':'duplicate_setting'})
+            elif value is None:
+                # Placeholder text or an unmatched quote: not loaded, counts as blank.
+                issues.append({'line':number, 'code':'unusable_value'})
+            seen.add(key)
+            # As env_loader.load_env: the first non-empty usable value is the one loaded.
+            if value and not values.get(key):
+                values[key] = value
+            else:
+                values.setdefault(key, '')
     # The loader treats an unusable value as blank, so it does not block a plan.
     if any(issue['code'] not in ('unknown_setting', 'unusable_value') for issue in issues) and state == 'ok':
         state = 'invalid'
@@ -160,7 +165,8 @@ def plan(jobs, request, timeout):
         'config':config,'runtime':runtime,'jobs':planned,
         'locally_ready':all(j['requested_routes_ready'] for j in planned),
         'requested_jobs':len(planned), 'download_requested':request['download'],
-        'doi_fulltext_routes':['unpaywall','s2','pubmed (PMID)'],
+        'doi_fulltext_routes':sorted(name for name, spec in PROVIDERS.items()
+                                     if 'doi' in spec['modes'] and spec['pdf_download']),
         'limits':'Local readiness does not establish network availability, key acceptance or full-text rights.'}
     # Queries may coincidentally include a configured value. Keep even those out
     # of plan output; do not export or mutate the values as environment variables.

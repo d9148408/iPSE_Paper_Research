@@ -145,12 +145,12 @@ def parse_paper_detail(paper_id: str) -> dict | None:
 
         # DOI
         doi_meta = soup.find('meta', attrs={'name': 'citation_doi'})
-        doi = doi_meta['content'] if doi_meta else ''
+        doi = str(doi_meta.get('content', '')).strip() if doi_meta else ''
 
         # 會議名稱（meta tag）
         venue_meta = (soup.find('meta', attrs={'name': 'citation_journal_title'}) or
                       soup.find('meta', attrs={'name': 'citation_conference_title'}))
-        venue = venue_meta['content'] if venue_meta else ''
+        venue = str(venue_meta.get('content', '')).strip() if venue_meta else ''
 
         title_meta = soup.find('meta', attrs={'name': 'citation_title'})
         title = ' '.join(str(title_meta.get('content', '')).split()) if title_meta else ''
@@ -335,6 +335,7 @@ _ACL_HOSTS = frozenset({'aclanthology.org', 'www.aclanthology.org'})
 # Pre-2020 identifiers start with a letter per venue; Findings has none.
 _LEGACY_LETTER = {'acl': 'P', 'naacl': 'N', 'emnlp': 'D', 'eacl': 'E', 'coling': 'C',
                   'conll': 'K', 'semeval': 'S', 'tacl': 'Q', 'cl': 'J', 'findings': ''}
+_LEGACY_VENUE = {letter: venue for venue, letter in _LEGACY_LETTER.items() if letter}
 _SEARCH_TITLE_SUFFIX = re.compile(r'\s*[-|–—]\s*ACL Anthology\s*$', re.IGNORECASE)
 
 
@@ -492,46 +493,64 @@ def search_scrapling(query: str, count: int = 10,
         print(f"  ✅ [Scrapling] 找到 {len(data['results'])} 筆")
         return data
 
-    # Earlier Anthology search layouts.
+    # Earlier Anthology search layouts. The row's own links give the ACL ID; year
+    # and venue come from that ID, never from the requested filters. A pdf/bib
+    # badge supplies only the ID, so the title is the text of the title link.
     items = (
         page.css('.search-result-title') or
         page.css('p.d-sm-flex') or
         page.css('span.d-block strong')
     )
-
-    if not items:
-        print("  ⚠️  Scrapling：找不到搜尋結果")
-        print(f"       頁面標題：{page.css('title::text').get() or '(無)'}")
-        # fallback: 若 Scrapling 搜尋失敗，改用一般 requests 兩階段搜尋
-        print("  ℹ️  改用標準兩階段搜尋...")
-        return search_papers(query, count=count, venue=venue, year=year)
-
-    results = []
-    for item in list(items)[:count]:
-        title_el = item.css('a') or item.css('strong a')
-        title    = selector_text(title_el, "N/A")
-
-        paper_id = ""
-        if title_el:
-            href = title_el[0].attrib.get("href", "") if hasattr(title_el[0], "attrib") else ""
-            candidate = urllib.parse.urlsplit(href).path.rstrip('/').rsplit('/', 1)[-1]
-            if re.fullmatch(r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)', candidate):
-                paper_id = candidate
-
+    results, seen = [], set()
+    for item in items:
+        paper_id, title = '', ''
+        for link in item.css('a'):
+            href = (getattr(link, 'attrib', {}) or {}).get('href', '')
+            found = _acl_paper_id(urllib.parse.urljoin(ACL_BASE + '/', href))
+            badge = urllib.parse.urlsplit(href).path.endswith(('.pdf', '.bib', '.xml'))
+            if not badge and not title:
+                title = selector_text(link, '')
+                paper_id = found or paper_id
+            elif found and not paper_id:
+                paper_id = found
+        if paper_id:
+            if paper_id in seen or not _acl_id_matches(paper_id, venue, year):
+                continue
+            seen.add(paper_id)
+        elif venue or year:
+            continue   # without an ID the row cannot be matched to the filters
+        event = _acl_id_event(paper_id)
         results.append({
             "paper_id": paper_id,
-            "title":    title,
+            "title":    _SEARCH_TITLE_SUFFIX.sub('', title) or "N/A",
             "authors":  "",
-            "year":     str(year) if year else "N/A",
-            "venue":    venue.upper() if venue else "N/A",
+            "year":     _acl_id_year(paper_id) or "N/A",
+            "venue":    ((event.split('-')[0] if event else _LEGACY_VENUE.get(paper_id[:1], '')).upper()
+                         or "N/A"),
             "doi":      "",
             "abstract": "",
             "pdf_url":  f"{ACL_BASE}/{paper_id}.pdf" if paper_id else "",
             "acl_url":  f"{ACL_BASE}/{paper_id}/" if paper_id else "",
         })
+        if len(results) >= count:
+            break
+    if results:
+        print(f"  ✅ [Scrapling] 找到 {len(results)} 筆")
+        return {"total": len(results), "results": results}
 
-    print(f"  ✅ [Scrapling] 找到 {len(results)} 筆")
-    return {"total": len(results), "results": results}
+    print("  ⚠️  Scrapling：找不到搜尋結果")
+    print(f"       頁面標題：{page.css('title::text').get() or '(無)'}")
+    # fallback: 若 Scrapling 搜尋失敗，改用一般 requests 兩階段搜尋
+    print("  ℹ️  改用標準兩階段搜尋...")
+    note = {'from': 'scrapling', 'to': 'standard',
+            'reason': 'The Scrapling search page had no usable results; the standard event-page search ran instead.'}
+    if STATE:
+        STATE.setdefault('provider_evidence', {})['transport_fallback'] = note
+    data = search_papers(query, count=count, venue=venue, year=year)
+    if isinstance(data, dict):
+        # The standard search is not limited to one results page.
+        data['transport_fallback'] = note
+    return data
 
 
 def list_venues():

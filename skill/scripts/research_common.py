@@ -26,7 +26,7 @@ import requests
 from pypdf.errors import DependencyError, PyPdfError
 from pypdf.generic import IndirectObject, DictionaryObject, ArrayObject, StreamObject, NullObject
 from pdf_evidence import predictor_image_length, read_pdf
-from research_identifiers import normalize_doi, DOI_PREFIX
+from research_identifiers import normalize_doi, bare_doi, DOI_PREFIX
 from research_cli import explicit_options
 
 
@@ -36,6 +36,15 @@ class ResearchError(RuntimeError):
 
 class InvalidPdfError(ResearchError):
     pass
+
+
+class InvalidJsonError(ResearchError, ValueError):
+    """A reply that is not JSON: recoverable per article, and still a ValueError
+    for callers that already treat a decoding failure as malformed metadata."""
+
+
+class InvalidUrlError(ResearchError, ValueError):
+    """A URL whose origin cannot be read (for example a non-numeric port)."""
 
 
 DEFERRED_RETRIES = []
@@ -164,7 +173,10 @@ class SafeResponse:
             raise requests.HTTPError(safe_error(error), response=self._response) from None
 
     def json(self, *args, **kwargs):
-        data = json.loads(self.content, *args, **kwargs)
+        try:
+            data = json.loads(self.content, *args, **kwargs)
+        except (ValueError, RecursionError) as error:
+            raise InvalidJsonError('Provider returned a non-JSON response: ' + safe_error(error)[:200]) from None
         if isinstance(data, dict):
             error = data.get("error") or data.get("errors") or data.get("service-error") or data.get("error-response")
             if error or data.get("status") == "error":
@@ -228,9 +240,7 @@ def selector_text(nodes, default=''):
 
 def clean_doi(value):
     """Drop a resolver or doi: prefix and any URL percent-encoding."""
-    value = str(value or '').strip()
-    bare = re.sub(DOI_PREFIX, '', value)
-    return unquote(bare)
+    return bare_doi(value)
 
 
 def doi_path(doi):
@@ -315,6 +325,8 @@ def _note_first_page(result, count):
     short list is reported instead. The site may simply have fewer matches.
     """
     rows = result.get('results') if isinstance(result, dict) else result
+    if isinstance(result, dict) and result.get('transport_fallback'):
+        return   # the standard search ran instead and reads more than one page
     if not count or not isinstance(rows, list) or len(rows) >= count:
         return
     note = {'requested': count, 'returned': len(rows),
@@ -394,8 +406,13 @@ def validate_search_page(page, *, empty=False):
 
 
 def _origin(url):
-    parsed = urlsplit(url)
-    return parsed.scheme.lower(), (parsed.hostname or '').lower(), parsed.port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        # "host:80a" or "host:99999": one bad link fails only its own article.
+        raise InvalidUrlError('Invalid URL port or host') from None
+    return parsed.scheme.lower(), (parsed.hostname or '').lower(), port or (443 if parsed.scheme == 'https' else 80)
 
 
 def origin_name(url):
@@ -460,16 +477,21 @@ def redirect_request(requester, url, **kwargs):
         if requester in (requests.get, requests.post) and not kwargs.get('auth'):
             kwargs['auth'] = _no_implicit_auth
         from http_state import arxiv_api_slot, is_arxiv_api
+        # Only the arXiv slot itself is "scheduling"; a transport error (requests,
+        # or curl_cffi whose errors are OSError) keeps its own type and message.
+        stage = 'schedule'
         try:
             with arxiv_api_slot(url):
+                stage = 'transfer'
                 response = requester(url, headers=headers, allow_redirects=False, **kwargs)
                 if is_arxiv_api(url):
                     # Consume within the lock so concurrent tools never overlap
                     # API connections; keep the same bounded-body safeguards.
                     response._content = SafeResponse(response).content
                     response._content_consumed = True
+                stage = 'release'
         except (OSError, ValueError) as error:
-            if isinstance(error, requests.RequestException):
+            if stage == 'transfer' or isinstance(error, (requests.RequestException, ResearchError)):
                 raise
             raise ResearchError('ArXiv request scheduling failed: ' + safe_error(error)) from None
         if _in_handshake(url):
@@ -489,7 +511,12 @@ def redirect_request(requester, url, **kwargs):
             location = location.encode('latin-1').decode('utf-8')
         except UnicodeError:
             pass
-        next_url = urljoin(url, location)
+        try:
+            next_url = urljoin(url, location)
+            _origin(next_url)
+        except (ValueError, ResearchError):
+            response.close()
+            raise InvalidUrlError('Invalid redirect target') from None
         if urlsplit(next_url).scheme not in {'http', 'https'} or urlsplit(next_url).username:
             response.close()
             raise ResearchError('Unsafe redirect target')
@@ -1422,9 +1449,13 @@ def run_cli(main):
         failure = {'type': 'KeyboardInterrupt', 'message': 'Interrupted before completion'}
         raise
     except SystemExit as error:
-        exit_code = error.code if isinstance(error.code, int) else 2
+        # sys.exit() means success; sys.exit("reason") is a local blocker whose
+        # reason must still reach the caller.
+        exit_code = 0 if error.code is None else error.code if isinstance(error.code, int) else 2
         if exit_code:
             failure = {'type': 'SystemExit', 'message': safe_error(error)}
+            if not isinstance(error.code, int):
+                print(safe_error(error.code), file=sys.stderr)
     except Exception as error:
         exit_code = 2
         failure = {'type': type(error).__name__, 'message': safe_error(error)}

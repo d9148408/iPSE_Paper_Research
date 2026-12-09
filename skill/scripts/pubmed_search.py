@@ -209,10 +209,12 @@ def search_pubmed(query: str, count: int = 10,
     return ids
 
 
-def fetch_details(pmids: list[str]) -> list[dict]:
+def fetch_details(pmids: list[str], allow_missing: bool = False) -> list[dict]:
     """
     efetch：批次取得文章詳情（XML 解析）。
     每次最多 100 筆，超過自動分批。
+    allow_missing: a requested PMID that efetch does not return is "not found"
+    (single-article lookup) rather than an inconsistent response.
     """
     results = []
     for i in range(0, len(pmids), 100):
@@ -226,8 +228,9 @@ def fetch_details(pmids: list[str]) -> list[dict]:
         r = _get(EFETCH_URL, params)
         if not r:
             continue
-        parsed = _parse_pubmed_xml(r.text)
-        if {paper["pmid"] for paper in parsed} != set(batch):
+        parsed = _parse_pubmed_xml(r.text, previous=results)
+        returned = {paper["pmid"] for paper in parsed}
+        if not returned <= set(batch) or (returned != set(batch) and not allow_missing):
             raise ResearchError("PubMed efetch response has missing or unexpected requested PMIDs")
         results.extend(parsed)
         time.sleep(RATE_DELAY)
@@ -284,9 +287,13 @@ def _parse_book(entry):
             "provider_record": {"xml": ET.tostring(entry, encoding="unicode")}}
 
 
-def _parse_pubmed_xml(xml_text: str) -> list[dict]:
-    """解析 PubMed efetch XML，提取論文完整資訊。"""
-    papers = []
+def _parse_pubmed_xml(xml_text: str, previous=()) -> list[dict]:
+    """解析 PubMed efetch XML，提取論文完整資訊。
+
+    One malformed article does not discard the others: usable rows stay in the
+    run's exports and the bad ones are listed as indexed metadata_errors.
+    """
+    papers, errors = [], []
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as e:
@@ -294,91 +301,105 @@ def _parse_pubmed_xml(xml_text: str) -> list[dict]:
 
     if root.tag != "PubmedArticleSet" or root.find(".//ERROR") is not None:
         raise ResearchError("PubMed returned an error envelope or unknown XML root")
-    for article in (e for e in root.iter() if e.tag in ("PubmedArticle", "PubmedBookArticle")):
+    for index, article in enumerate(e for e in root.iter() if e.tag in ("PubmedArticle", "PubmedBookArticle")):
         try:
-            if article.tag == "PubmedBookArticle":
-                papers.append(_parse_book(article))
-                continue
-            medline = article.find("MedlineCitation")
-            if medline is None:
-                raise ResearchError("PubMed article lacks MedlineCitation")
-            art     = medline.find("Article")
-            if art is None:
-                raise ResearchError("PubMed article lacks Article")
-
-            pmid_el = medline.find("PMID")
-            pmid    = pmid_el.text if pmid_el is not None else ""
-
-            title_el = art.find("ArticleTitle")
-            title    = _el_text(title_el) if title_el is not None else ""
-            if not pmid or not pmid.isdigit() or not title:
-                raise ResearchError("PubMed article lacks a valid PMID or title")
-
-            authors, authors_complete = _authors(art.find("AuthorList"))
-
-            abstract = _abstract(art)
-
-            journal_el = art.find("Journal/Title")
-            journal    = journal_el.text.strip() if journal_el is not None else "N/A"
-
-            pub_date = ""
-            for path in ["Journal/JournalIssue/PubDate/Year",
-                          "ArticleDate/Year",
-                          "Journal/JournalIssue/PubDate/MedlineDate"]:
-                el = art.find(path)
-                if el is not None and el.text:
-                    pub_date = el.text[:4]
-                    break
-
-            doi = ""
-            for id_el in art.findall("ELocationID"):
-                if id_el.attrib.get("EIdType") == "doi":
-                    doi = id_el.text.strip() if id_el.text else ""
-                    break
-            if not doi:
-                for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
-                    if id_el.attrib.get("IdType") == "doi":
-                        doi = id_el.text.strip() if id_el.text else ""
-                        break
-
-            pmc_id = ""
-            for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
-                if id_el.attrib.get("IdType") == "pmc":
-                    pmc_id = id_el.text.strip() if id_el.text else ""
-                    break
-
-            keywords = [kw.text.strip()
-                        for kw in medline.findall(".//Keyword")
-                        if kw.text][:10]
-            mesh = [m.find("DescriptorName").text.strip()
-                    for m in medline.findall(".//MeshHeading")
-                    if m.find("DescriptorName") is not None][:8]
-
-            papers.append({
-                "pmid":       pmid,
-                "title":      title,
-                "authors":    authors,
-                "authors_complete": authors_complete,
-                "journal":    journal,
-                "year":       pub_date,
-                "doi":        doi,
-                "pmc_id":     pmc_id,
-                "abstract":   abstract,
-                "keywords":   keywords,
-                "mesh":       mesh,
-                "pubmed_url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
-                "pmc_url":    f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc_id}/" if pmc_id else "",
-                "pdf_url":    PMC_PDF_URL.format(pmcid=pmc_id) if pmc_id else "",
-                "provider_record": {"xml": ET.tostring(article, encoding="unicode")},
-            })
-        except (AttributeError, TypeError, ValueError) as error:
-            raise ResearchError("Malformed PubMed article metadata: " + safe_error(error)) from None
+            papers.append(_parse_book(article) if article.tag == "PubmedBookArticle" else _parse_article(article))
+        except (ResearchError, AttributeError, TypeError, ValueError) as error:
+            pmid = _el_text(article.find("MedlineCitation/PMID")) or _el_text(article.find("BookDocument/PMID"))
+            errors.append({"index": len(previous) + index, "kind": "invalid_item",
+                           "error_type": type(error).__name__, "message": safe_error(error),
+                           **({"identifiers": {"pmid": pmid}} if pmid else {})})
+    if errors:
+        if STATE:
+            evidence = STATE.setdefault("provider_evidence", {}).setdefault("pubmed", {})
+            evidence.setdefault("metadata_errors", []).extend(errors)
+            capture_records([*previous, *papers], "pubmed_search")
+        raise ResearchError(f"pubmed_search: {len(errors)} invalid metadata item(s); "
+                            f"{len(previous) + len(papers)} usable record(s) retained")
     return papers
+
+
+def _parse_article(article):
+    """One PubmedArticle; raises for a record without a usable PMID or title."""
+    medline = article.find("MedlineCitation")
+    if medline is None:
+        raise ResearchError("PubMed article lacks MedlineCitation")
+    art     = medline.find("Article")
+    if art is None:
+        raise ResearchError("PubMed article lacks Article")
+
+    pmid_el = medline.find("PMID")
+    pmid    = _el_text(pmid_el)
+
+    # Some records carry only the original-language title.
+    title    = _el_text(art.find("ArticleTitle")) or _el_text(art.find("VernacularTitle"))
+    if not pmid or not pmid.isdigit() or not title:
+        raise ResearchError("PubMed article lacks a valid PMID or title")
+
+    authors, authors_complete = _authors(art.find("AuthorList"))
+
+    abstract = _abstract(art)
+
+    journal_el = art.find("Journal/Title")
+    journal    = _el_text(journal_el) or "N/A"
+
+    # The issue date wins over the electronic date, in either of its forms.
+    pub_date = ""
+    for path in ["Journal/JournalIssue/PubDate/Year",
+                  "Journal/JournalIssue/PubDate/MedlineDate",
+                  "ArticleDate/Year"]:
+        el = art.find(path)
+        year = re.search(r"\b(\d{4})\b", el.text or "") if el is not None else None
+        if year:
+            pub_date = year[1]
+            break
+
+    doi = ""
+    for id_el in art.findall("ELocationID"):
+        if id_el.attrib.get("EIdType") == "doi":
+            doi = id_el.text.strip() if id_el.text else ""
+            break
+    if not doi:
+        for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
+            if id_el.attrib.get("IdType") == "doi":
+                doi = id_el.text.strip() if id_el.text else ""
+                break
+
+    pmc_id = ""
+    for id_el in article.findall("PubmedData/ArticleIdList/ArticleId"):
+        if id_el.attrib.get("IdType") == "pmc":
+            pmc_id = id_el.text.strip() if id_el.text else ""
+            break
+
+    keywords = [kw.text.strip()
+                for kw in medline.findall(".//Keyword")
+                if kw.text][:10]
+    mesh = [m.find("DescriptorName").text.strip()
+            for m in medline.findall(".//MeshHeading")
+            if m.find("DescriptorName") is not None][:8]
+
+    return {
+        "pmid":       pmid,
+        "title":      title,
+        "authors":    authors,
+        "authors_complete": authors_complete,
+        "journal":    journal,
+        "year":       pub_date,
+        "doi":        doi,
+        "pmc_id":     pmc_id,
+        "abstract":   abstract,
+        "keywords":   keywords,
+        "mesh":       mesh,
+        "pubmed_url": f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "pmc_url":    f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc_id}/" if pmc_id else "",
+        "pdf_url":    PMC_PDF_URL.format(pmcid=pmc_id) if pmc_id else "",
+        "provider_record": {"xml": ET.tostring(article, encoding="unicode")},
+    }
 
 
 def fetch_single(pmid: str) -> dict | None:
     """查詢單篇 PMID。"""
-    results = fetch_details([pmid])
+    results = fetch_details([pmid], allow_missing=True)
     return results[0] if results else None
 
 
@@ -698,6 +719,10 @@ def main():
         if not years or (years[2] and years[2] < years[1]):
             parser.error("--year must be a year such as 2024 or a range such as 2022-2024")
         args.year = years[1] + ("-" + years[2] if years[2] else "")
+    if args.pmid is not None:
+        if not args.pmid.strip().isdigit():
+            parser.error("--pmid must be a numeric PubMed ID such as 39185428")
+        args.pmid = args.pmid.strip()
 
     mode_label = "[Scrapling 模式]" if args.scrapling else (
         f"[E-utilities {'+ API Key ' if NCBI_API_KEY else ''}模式]"

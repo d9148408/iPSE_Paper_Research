@@ -101,7 +101,7 @@ def _parse_paper(p: dict) -> dict:
 
     return {
         "paper_id":    p.get("paperId", ""),
-        "title":       p.get("title", "N/A"),
+        "title":       text(p.get("title")) or "N/A",
         "authors":     author_names,
         "authors_complete": bool(author_names) and len(author_names) == len(authors),
         "year":        year if isinstance(year, (int, str)) and not isinstance(year, bool) and year != "" else "N/A",
@@ -144,7 +144,9 @@ def search_papers(query: str, count: int = 10, year: str = None,
         while len(papers) < count:
             data = _get_with_retry(endpoint, params)
             total = data.get("total", total)
-            batch = metadata_records(data, "data")
+            # An empty search may leave out "data" while reporting total 0.
+            batch = ([] if isinstance(data, dict) and "data" not in data and data.get("total") == 0
+                     else metadata_records(data, "data"))
             # A bulk page holds up to 1000 rows; parse only the ones requested.
             papers.extend(_parse_paper(p) for p in batch[:count - len(papers)])
             if not batch or len(papers) >= count:
@@ -192,7 +194,9 @@ def get_paper_by_id(paper_id: str) -> dict:
     """透過 S2 Paper ID 或 ArXiv ID 查詢單篇論文。"""
     if paper_id.startswith("10.") or paper_id.casefold().startswith("doi:"):
         return get_paper_by_doi(paper_id[4:] if paper_id.casefold().startswith("doi:") else paper_id)
-    elif len(paper_id) < 20 and "." in paper_id:
+    elif (re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-z][a-z-]*(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?", paper_id)
+          or (len(paper_id) < 20 and "." in paper_id and ":" not in paper_id)):
+        # New-style (2401.00001) and old-style (hep-th/9901001) arXiv IDs.
         paper_id = f"ARXIV:{paper_id}"
     url  = S2_PAPER.format(paper_id=paper_id)
     data = _get_with_retry(url, {"fields": FIELDS})
@@ -399,37 +403,16 @@ def _parse_s2_next_data(page, count: int) -> list:
             # 遞迴搜尋 "results" 陣列
             papers = _find_paper_list(data)
             if papers:
+                # The same typed parser as the API: page data may hold nulls.
+                # A row without ID or title is skipped rather than ending the list.
                 results = []
-                for p in papers[:count]:
-                    arxiv_id = (p.get("externalIds") or {}).get("ArXiv", "")
-                    doi      = (p.get("externalIds") or {}).get("DOI", "")
-                    oa_pdf   = (p.get("openAccessPdf") or {})
-                    pdf_url  = oa_pdf.get("url", "")
-                    if arxiv_id and (not pdf_url or "doi.org/" in pdf_url):
-                        pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
-                    authors  = p.get("authors", [])
-                    author_str = [a["name"].strip() for a in authors
-                        if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].strip()]
-                    tldr = (p.get("tldr") or {})
-                    results.append({
-                        "paper_id":    p.get("paperId", ""),
-                        "title":       p.get("title", "N/A"),
-                        "authors":     author_str,
-                        "authors_complete": bool(author_str) and len(author_str) == len(authors),
-                        "year":        str(p.get("year", "N/A")),
-                        "venue":       p.get("venue", "N/A") or "",
-                        "doi":         doi,
-                        "arxiv_id":    arxiv_id,
-                        "citations":   p.get("citationCount", 0),
-                        "influential": p.get("influentialCitationCount", 0),
-                        "is_oa":       p.get("isOpenAccess", False),
-                        "fields":      p.get("fieldsOfStudy") or [],
-                        "abstract":    p.get("abstract", ""),
-                        "tldr":        tldr.get("text", ""),
-                        "pdf_url":     pdf_url,
-                        "s2_url":      f"https://www.semanticscholar.org/paper/{p.get('paperId','')}",
-                        "arxiv_url":   f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
-                    })
+                for p in papers:
+                    if len(results) >= count:
+                        break
+                    try:
+                        results.append(_parse_paper(p))
+                    except (ResearchError, AttributeError, TypeError):
+                        continue
                 return results
     except (ValueError, ResearchError):
         pass

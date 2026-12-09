@@ -9,12 +9,22 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.2.10'
+VERSION = '2.2.11'
 CORE = ['requests', 'beautifulsoup4', 'arxiv', 'scholarly', 'PyGithub', 'pypdf']
+
+
+def _home_marker():
+    """The home folder as a path prefix, or None when it is too generic to mean
+    "this machine" (a container whose HOME is "/")."""
+    home = Path.home()
+    if home == Path(home.anchor) or len(home.parts) < 2:
+        return None
+    return re.compile(re.escape(str(home).casefold()) + r'(?![\w.-])')
 
 
 def package_files(root):
     files = []
+    home = _home_marker()
     for path in root.rglob('*'):
         relative = path.relative_to(root)
         if not path.is_file() or '__pycache__' in relative.parts or path.suffix == '.pyc':
@@ -32,14 +42,16 @@ def package_files(root):
         if path.suffix == '.env' and relative.as_posix() != 'references/env-template.env':
             raise ValueError('Private environment file cannot enter package')
         text = path.read_text(encoding='utf-8')
-        if str(Path.home()).casefold() in text.casefold() or re.search(r'[A-Za-z]:[\\/](?:Users|MyGit)[\\/]', text):
+        if (home and home.search(text.casefold())) or re.search(r'[A-Za-z]:[\\/](?:Users|MyGit)[\\/]', text):
             raise ValueError('Machine-specific path in: ' + str(relative))
         if path.name == 'env-template.env':
             for line in text.splitlines():
                 if line.strip() and not line.lstrip().startswith('#') and '=' in line and line.split('=', 1)[1].strip():
                     raise ValueError('Environment template must have empty values')
         files.append(path)
-    return sorted(files)
+    # Sort by the archive path text, not Path objects: WindowsPath and PosixPath
+    # order differently, and the archive must have the same bytes on every OS.
+    return sorted(files, key=lambda p: (p.relative_to(root).as_posix().casefold(), p.relative_to(root).as_posix()))
 
 
 def verify_archive(path):
@@ -50,7 +62,15 @@ def verify_archive(path):
         for name in names:
             if not name.startswith('ipse-paper-research/') or '..' in Path(name).parts or '\\' in name:
                 raise ValueError('Unsafe archive member')
-        record = json.loads(archive.read('ipse-paper-research/package-manifest.json'))
+        try:
+            record = json.loads(archive.read('ipse-paper-research/package-manifest.json'))
+        except KeyError:
+            raise ValueError('Archive has no package manifest') from None
+        files = record.get('files') if isinstance(record, dict) else None
+        if (not isinstance(files, dict) or not isinstance(record.get('version'), str)
+                or any(not isinstance(item, dict) or not isinstance(item.get('bytes'), int)
+                       or not isinstance(item.get('sha256'), str) for item in files.values())):
+            raise ValueError('Invalid package manifest')
         expected = {'ipse-paper-research/' + name for name in record['files']}
         if set(names) != expected | {'ipse-paper-research/package-manifest.json'}:
             raise ValueError('Archive inventory mismatch')

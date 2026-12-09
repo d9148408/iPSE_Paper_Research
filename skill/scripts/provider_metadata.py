@@ -230,6 +230,33 @@ def parse_items(raw, parser, source, previous=()):
     return parsed
 
 
+def open_licence(license, now=None):
+    """A Creative Commons licence for the published (or unspecified) version that
+    has already started. An accepted-manuscript or embargoed licence does not
+    make the article open access."""
+    import time
+    if 'creativecommons' not in field(license, 'URL', str, '').lower():
+        return False
+    version = license.get('content-version')
+    if isinstance(version, str) and version.strip().lower() not in {'vor', 'unspecified', ''}:
+        return False
+    start = license.get('start') if isinstance(license.get('start'), dict) else {}
+    stamp = start.get('timestamp')
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        begins = stamp / 1000
+    else:
+        parts = start.get('date-parts')
+        day = parts[0] if isinstance(parts, list) and parts and isinstance(parts[0], list) else []
+        if not day or not all(isinstance(value, int) and not isinstance(value, bool) for value in day):
+            return True
+        from datetime import datetime, timezone
+        try:
+            begins = datetime(*(day + [1, 1])[:3], tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return True
+    return begins <= (time.time() if now is None else now)
+
+
 def crossref_record(item, source, article_url):
     """Publisher Crossref parser, with typed optional fields and original evidence."""
     from research_common import ResearchError, doi_path
@@ -249,7 +276,7 @@ def crossref_record(item, source, article_url):
         raise ResearchError('Invalid metadata container-title')
     licenses = objects(item, 'license')
     links = objects(item, 'link')
-    is_oa = any('creativecommons' in field(license, 'URL', str, '').lower() for license in licenses)
+    is_oa = any(open_licence(license) for license in licenses)
     pdf_link = next((field(link, 'URL', str, '') for link in links
                      if field(link, 'content-type', str, '') == 'application/pdf'), '')
     doi = field(item, 'DOI', str, '').strip()

@@ -359,6 +359,11 @@ def download_pdf(arxiv_id: str, title: str, output_dir: Path,
                     return True
         except ImportError:
             pass  # fallback to requests
+        except RECOVERABLE_ERRORS as e:
+            from research_common import RetryDeferred
+            if isinstance(e, RetryDeferred):
+                raise   # the server asked for a later retry; another transport would ignore it
+            print(f"  ⚠️  [Scrapling] 傳輸失敗，改用標準下載：{safe_error(e)}")
 
     try:
         r = safe_get(pdf_url, timeout=60, allow_redirects=True,

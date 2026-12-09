@@ -1,0 +1,112 @@
+{
+  "version": "2.2.11",
+  "date": "2026-12-09",
+  "change_kind": "deep_review_repairs",
+  "previous_release": "2.2.10",
+  "review": "reports/2026-12-09-v2.2.10-deep-review.md",
+  "repaired": {
+    "medium": 3,
+    "low_medium": 2,
+    "low": 19
+  },
+  "source_suite": {
+    "tests": 665,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 665,
+    "accepted": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "new_regression_tests": {
+    "file": "skill/tests/test_release_2211_review.py",
+    "tests": 24,
+    "fail_on_2_2_10": 23
+  },
+  "extracted_cli": {
+    "doctor": true,
+    "capabilities": true,
+    "plan": true,
+    "providers": 16,
+    "manifest_version": "2.2.11"
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "acceptance_runner_unchanged": true,
+    "offline_acceptance_block": {
+      "shell": "Windows PowerShell 5.1.26100.9818",
+      "block": "section 6 offline acceptance, unchanged from the guide",
+      "error_action_preference": "Stop",
+      "exit_code": 0,
+      "accepted": true,
+      "tests_run": 665,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "helper_checked_under": [
+        "Windows PowerShell 5.1",
+        "PowerShell 7.6.10"
+      ],
+      "parse_check": {
+        "blocks": 13,
+        "errors_5_1": 0,
+        "errors_7": 0
+      },
+      "posix_block": {
+        "bash_syntax": true,
+        "hash_extract_verify_steps_run": true,
+        "tampered_zip_stops_before_extract": true,
+        "venv_and_suite_steps_run": false
+      }
+    }
+  },
+  "packaging": {
+    "files": 77,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "unix_mode_0644": true,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 65,
+    "release_computer_installation_changed": false
+  },
+  "artifacts": {
+    "inner": "dist/2.2.11/ipse-paper-research-2.2.11.zip",
+    "inner_sha256": "08a7bc8119c979d6babbe6dec538598c8c9d8104371a53823d4bdf084b5f0765",
+    "inner_bytes": 420734,
+    "guide": "dist/2.2.11/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "72c0ec056bcec769b802b31c3e3e72fe5b3dfba623741011a13205245ca89e69",
+    "checksum": "dist/2.2.11/ipse-paper-research-2.2.11.sha256",
+    "checksum_sha256": "3dfff0b3ccf65265e08136fe27b00ba50ac033800b3a278965b09272218cfcc3",
+    "share": "dist/ipse-paper-research-2.2.11-share.zip",
+    "share_sha256": "e58fb38f5b726a826829c52678fd29c402a83134fac11bd092816dce933bdbfe",
+    "share_bytes": 432710
+  },
+  "platform": "Windows / Python 3.12.14 (requirements-lock.txt)",
+  "python_syntax_files": 65,
+  "not_changed_without_evidence": [
+    "Wiley TDM DOI encoding",
+    "Taylor & Francis TDM endpoint",
+    "IEEE DOI lookup through free-text search",
+    "Markup in Springer Meta API fields",
+    "Hugging Face and Google Scholar markup variants"
+  ],
+  "limitations": [
+    "No new live provider checks; recorded live results describe 2026-12-09 only and no API key, subscription or full-text entitlement was revalidated.",
+    "No native macOS/Linux or separate-computer installation executed; the POSIX block was not run.",
+    "No installation on the release computer was changed; receivers install from the guide with any agent."
+  ]
+}
