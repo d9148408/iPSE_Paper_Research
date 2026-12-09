@@ -302,3 +302,29 @@ Known limitations: free text containing spaces, such as `see token=… here`, is
 ACL exports made by 2.2.7 or earlier list "Author directory" as the first author and may include volume editors; repeat the search to refresh them.
 
 PubMed PDFs downloaded by 2.2.7 or earlier for records without their own DOI or PMCID may belong to a cited reference. This release does not invalidate those cached files; remove or review them before relying on a cache hit. Earlier exports may also carry those reference identifiers or shortened author lists, so repeat the search to refresh them.
+
+## 2.2.9 Scrapling 0.5 dependency upgrade
+
+This version changes dependencies only. Scrapling moves from 0.4.12 to 0.5.3, which needs `curl_cffi` 0.17.0, Playwright 1.64.1 or later, Patchright 1.64.4, lxml 6.2 and `msgspec` 0.23, plus the new `playwright-blocker` (with `netaddr`) and `apify-fingerprint-datapoints` 0.17.0. Playwright is locked at 1.64.1, on Patchright's release line. No provider code changed: the routes use only `StealthyFetcher.fetch(url, headless=True, network_idle=True, timeout=...)`, `scrapling.parser.Selector` with `.css()`, and `curl_cffi.requests.Session(impersonate="chrome")`, all kept in 0.5.3. None of the APIs removed in 0.5 (`DynamicFetcher`, `cdp_url`, `capture_xhr`, `keep_cdata`, `executable_path`) is used. Cloudflare challenge solving stays off.
+
+`test_release_229_scrapling.py` checks that the lock and `requirements-test.txt` pin the same Scrapling and `curl_cffi`, that the lock meets Scrapling 0.5.3's fetcher minimums, that the installed `StealthyFetcher.fetch` accepts the arguments the providers pass, that no script requests `solve_cloudflare`, and that `Selector.css` and the impersonated `curl_cffi` session work offline.
+
+Fixture results (offline, Windows, Python 3.12.14, blank configuration, no credentials):
+
+- A fresh environment installed from `requirements-lock.txt` reproduced all 80 locked versions; `pip check` was clean. The full suite ran 629 tests: OK, no failures, errors or skips.
+- A fresh environment installed from `requirements-dev.txt`, as CI does, resolved newer transitive packages (Playwright 1.65.3 among them); `pip check` was clean and the same 629 tests passed with no skips.
+
+`scrapling install --force` (Scrapling 0.5 installs Patchright's Chromium) downloaded Chrome for Testing 156.0.8078.4 (`chromium-1248`), its headless shell, FFmpeg and winldd, about 720 MB on disk. The checks below used a separate browser folder, so the existing installation's browsers were not changed.
+
+Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment. These record provider behavior on that day, not software correctness, and are separate from the fixture results above:
+
+| Route | Result |
+| --- | --- |
+| `arxiv_download.py -q "process optimization" --scrapling -n 2` | Exit 0; search page parsed, 2 rows returned |
+| `StealthyFetcher.fetch` of `arxiv.org/abs/1706.03762` | HTTP 200; title "Attention Is All You Need" read with `.css()` |
+| `curl_cffi` `Session(impersonate="chrome")` GET of the same page | HTTP 200, HTML containing the title |
+| `acl_search.py -q "named entity recognition" --scrapling -n 2` | Exit 0; page HTTP 200, but no Scrapling rows; fell back to the standard search, which returned 2 rows |
+
+Known limitation, not caused by this upgrade: ACL Anthology's search page now renders Google Programmable Search results (`.gsc-webResult`), which the ACL Scrapling selectors do not match. Scrapling 0.4.12 and 0.5.3 rendered the same page with the same 11 result blocks and no selector matches, so `--scrapling` on ACL always uses the standard search fallback.
+
+After upgrading an environment that already ran `scrapling install` under 0.4, run `scrapling install --force`; otherwise the old completion marker skips the new Chromium download.
