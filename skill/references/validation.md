@@ -328,3 +328,19 @@ Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment. These record
 Known limitation, not caused by this upgrade: ACL Anthology's search page now renders Google Programmable Search results (`.gsc-webResult`), which the ACL Scrapling selectors do not match. Scrapling 0.4.12 and 0.5.3 rendered the same page with the same 11 result blocks and no selector matches, so `--scrapling` on ACL always uses the standard search fallback.
 
 After upgrading an environment that already ran `scrapling install` under 0.4, run `scrapling install --force`; otherwise the old completion marker skips the new Chromium download.
+
+## 2.2.10 ACL Anthology Scrapling search parser
+
+ACL Anthology's search page now renders Google Programmable Search results, so `acl_search.py --scrapling` matched no rows and always fell back to the standard search (recorded under 2.2.9). `search_scrapling` now reads `.gsc-webResult` rows first:
+
+- The result container (`.gsc-results.gsc-webResult`), ad blocks (`.gsc-adBlock`), promotions and the "No Results" row are skipped. Scrapling's `element.css()` also matches the element itself, so the container test uses a descendant XPath.
+- A row counts only if its `.gs-title` link (or `data-ctorig`, or a `google.*/url?q=` redirect target) is an `aclanthology.org` article or PDF URL with an ACL ID. People, volume, event, BibTeX, front-matter (`.0`, `-x000`) and other hosts are skipped. The page and PDF of one article appear once.
+- `--venue` and `--year` are applied to the ACL ID, because the hosted search ignores the `filter=` parameters. Modern IDs use their event part (`2023.findings-emnlp.3` belongs to Findings, not EMNLP); legacy IDs use the venue letter (P, N, D, E, C, K, S, Q, J). A legacy ID is kept for a venue without a known letter.
+- For the first `count` hits, article details are read from the article page as the standard search does, including the full title from `citation_title` (search titles may be cut short or carry " - ACL Anthology"). One failed detail page is reported in `detail_errors` and keeps the other hits; all failing is an error. Year comes from the ACL ID.
+- When no row yields an article, the older selectors and then the standard two-stage search are used, as before. `validate_search_page` treats `.gsc-webResult` as a results marker, so snippet wording such as "access denied" is not read as a challenge page.
+
+`parse_paper_detail` also returns `title`. `test_release_2210_acl_search.py` covers these cases with synthetic `scrapling.parser.Selector` pages and blocks all network access.
+
+Fixture results (offline, Windows, Python 3.12.14, Scrapling 0.5.3, blank configuration, no credentials): the full suite ran 641 tests, OK, with no failures, errors or skips, both in the 2.2.9 lock environment and in the `requirements-dev.txt` environment (`pip check` clean).
+
+Live checks: none were run for this version. The Google result markup was taken from the 2026-12-09 live observation recorded under 2.2.9; whether `--scrapling` returns rows on a given day still depends on the hosted search rendering in the fetched browser.
