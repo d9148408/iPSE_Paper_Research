@@ -328,3 +328,33 @@ Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment. These record
 Known limitation, not caused by this upgrade: ACL Anthology's search page now renders Google Programmable Search results (`.gsc-webResult`), which the ACL Scrapling selectors do not match. Scrapling 0.4.12 and 0.5.3 rendered the same page with the same 11 result blocks and no selector matches, so `--scrapling` on ACL always uses the standard search fallback.
 
 After upgrading an environment that already ran `scrapling install` under 0.4, run `scrapling install --force`; otherwise the old completion marker skips the new Chromium download.
+
+## 2.2.10 ACL Anthology Scrapling search parser
+
+ACL Anthology's search page now renders Google Programmable Search results, so `acl_search.py --scrapling` matched no rows and always fell back to the standard search (recorded under 2.2.9). `search_scrapling` now reads `.gsc-webResult` rows first:
+
+- The result container (`.gsc-results.gsc-webResult`), ad blocks (`.gsc-adBlock`), promotions and the "No Results" row are skipped. Scrapling's `element.css()` also matches the element itself, so the container test uses a descendant XPath.
+- A row counts only if its `.gs-title` link (or `data-ctorig`, or a `google.*/url?q=` redirect target) is an `aclanthology.org` article or PDF URL with an ACL ID. People, volume, event, BibTeX, front-matter (`.0`, `-x000`) and other hosts are skipped. The page and PDF of one article appear once.
+- `--venue` and `--year` are applied to the ACL ID, because the hosted search ignores the `filter=` parameters. Modern IDs use their event part (`2023.findings-emnlp.3` belongs to Findings, not EMNLP); legacy IDs use the venue letter (P, N, D, E, C, K, S, Q, J). A legacy ID is kept for a venue without a known letter.
+- For the first `count` hits, article details are read from the article page as the standard search does, including the full title from `citation_title` (search titles may be cut short or carry " - ACL Anthology"). One failed detail page is reported in `detail_errors` and keeps the other hits; all failing is an error. Year comes from the ACL ID.
+- When no row yields an article, the older selectors and then the standard two-stage search are used, as before. `validate_search_page` treats `.gsc-webResult` as a results marker, so snippet wording such as "access denied" is not read as a challenge page.
+
+`parse_paper_detail` also returns `title`. `test_release_2210_acl_search.py` covers these cases with synthetic `scrapling.parser.Selector` pages and blocks all network access.
+
+Fixture results (offline, Windows, Python 3.12.14, Scrapling 0.5.3, blank configuration, no credentials): the full suite ran 641 tests, OK, with no failures, errors or skips, both in the 2.2.9 lock environment and in the `requirements-dev.txt` environment (`pip check` clean).
+
+Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment, an isolated home with a blank configuration from `manage_skill.py init-config`, and the 2.2.9 browser folder. Cloudflare solving was off and no PDF was downloaded. These record provider behavior on that day, not software correctness, and are separate from the fixture results above:
+
+| Route | Result |
+| --- | --- |
+| `acl_search.py -q "named entity recognition" --scrapling -n 3` | Exit 0; 3 rows parsed from the Google results, no fallback: W03-0419, N16-1030, 2024.naacl-short.49, with authors, venue and DOI from the article pages |
+| `acl_search.py -q "machine translation" --scrapling -n 3 --venue emnlp --year 2023` | Exit 0; 1 row (2023.emnlp-main.1036) and the "first results page only" notice |
+| `acl_search.py -q "BERT pre-training" --scrapling -n 2 --year 2019` | Exit 0; 1 row (N19-1423, full title from `citation_title`) and the same notice |
+
+A direct fetch of the same two filtered queries found 11 `.gsc-webResult` blocks on each page (the container and 10 rows), with no ads. Nine and ten of the rows, respectively, were Anthology articles. The venue and year filter kept one of each.
+
+Known limitation: Scrapling reads only the first page of Google results (10 rows), and `--venue`/`--year` are applied afterwards, so filtered searches can return fewer rows than requested. The standard search (without `--scrapling`) scans the event pages for the requested venue and year instead. The results footer for Scrapling rows reports "scanned 0", because no event pages were scanned.
+
+## 2.2.10 release verification
+
+2.2.8 and 2.2.9 were not packaged on their own. 2.2.10 is the first release after 2.2.7 and contains their changes. Record fresh source and extracted-package suite results, manifest hashes, guide acceptance and reproducible packaging for 2.2.10. Any agent can install the package; an installation on the release computer is not part of the release and is not changed by it. Preserve earlier archives and the dedicated private configuration.

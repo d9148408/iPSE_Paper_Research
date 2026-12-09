@@ -385,7 +385,7 @@ def validate_search_page(page, *, empty=False):
     title = str(page.css('title::text').get('') or '').casefold()
     challenge_title = re.match(r'^(?:access denied|just a moment|verify you are human|checking your browser|captcha)(?:[.!:]?$|\s*[|—-])', title.strip())
     challenge_form = page.css('#challenge-form, #challenge-running, #cf-challenge-running, form[action*="/sorry/"], iframe[src*="recaptcha"]')
-    results_present = page.css('li.arxiv-result, article, .gs_r, .cl-paper-row, [data-test-id="paper-row"], [class*="resultCard"], [class*="result-card"], .docsum-content, .search-result-title, .issue-item, .search__item, .search-result, .List-results-items')
+    results_present = page.css('li.arxiv-result, article, .gs_r, .cl-paper-row, [data-test-id="paper-row"], [class*="resultCard"], [class*="result-card"], .docsum-content, .search-result-title, .gsc-webResult, .issue-item, .search__item, .search-result, .List-results-items')
     body_challenge = not results_present and any(marker in body for marker in ('verify you are human', 'unusual traffic', 'access denied', 'just a moment', 'checking your browser', 'enable javascript and cookies', 'complete the captcha'))
     if challenge_title or challenge_form or body_challenge:
         raise ResearchError('Search provider returned a challenge or access-denied page')

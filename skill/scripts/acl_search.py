@@ -29,6 +29,7 @@ from research_common import (validate_count, positive_int, validate_cli, validat
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli)
 import re
 import sys
+import urllib.parse
 import json
 import time
 import argparse
@@ -151,7 +152,11 @@ def parse_paper_detail(paper_id: str) -> dict | None:
                       soup.find('meta', attrs={'name': 'citation_conference_title'}))
         venue = venue_meta['content'] if venue_meta else ''
 
-        return {"authors": authors, "abstract": abstract, "doi": doi, "venue_full": venue}
+        title_meta = soup.find('meta', attrs={'name': 'citation_title'})
+        title = ' '.join(str(title_meta.get('content', '')).split()) if title_meta else ''
+
+        return {"authors": authors, "abstract": abstract, "doi": doi, "venue_full": venue,
+                "title": title}
     except RECOVERABLE_ERRORS as e:
         raise ResearchError('ACL article detail failed: ' + safe_error(e)) from None
 
@@ -325,6 +330,128 @@ def save_json(results: list, label: str):
     print(f"\n📄 結果已儲存：{fp}")
 
 
+_ACL_ID = r'(?:[A-Z]\d{2}-\d{4}|\d{4}\.[A-Za-z0-9_.-]+\.\d+)'
+_ACL_HOSTS = frozenset({'aclanthology.org', 'www.aclanthology.org'})
+# Pre-2020 identifiers start with a letter per venue; Findings has none.
+_LEGACY_LETTER = {'acl': 'P', 'naacl': 'N', 'emnlp': 'D', 'eacl': 'E', 'coling': 'C',
+                  'conll': 'K', 'semeval': 'S', 'tacl': 'Q', 'cl': 'J', 'findings': ''}
+_SEARCH_TITLE_SUFFIX = re.compile(r'\s*[-|–—]\s*ACL Anthology\s*$', re.IGNORECASE)
+
+
+def _acl_paper_id(url: str, _redirects: int = 1) -> str:
+    """ACL ID from an Anthology article or PDF URL; '' for anything else."""
+    parts = urllib.parse.urlsplit(str(url or '').strip())
+    host = (parts.hostname or '').lower()
+    if _redirects and re.fullmatch(r'(?:www\.)?google\.[a-z.]+', host) and parts.path == '/url':
+        query = urllib.parse.parse_qs(parts.query)
+        target = (query.get('q') or query.get('url') or [''])[0]
+        return _acl_paper_id(target, _redirects - 1)
+    if parts.scheme not in ('http', 'https') or host not in _ACL_HOSTS:
+        return ''
+    path = parts.path.strip('/')
+    if path.endswith('.pdf'):
+        path = path[:-4]
+    if not re.fullmatch(_ACL_ID, path) or re.search(r'(?:\.0|-[1-9]000)$', path):
+        return ''   # volumes, people, events, front matter
+    return path
+
+
+def _acl_id_year(paper_id: str) -> str:
+    modern = re.match(r'(\d{4})\.', paper_id)
+    if modern:
+        return modern.group(1)
+    legacy = re.match(r'[A-Z](\d{2})-', paper_id)
+    if legacy:
+        yy = int(legacy.group(1))
+        return str(1900 + yy if yy >= 50 else 2000 + yy)
+    return ''
+
+
+def _acl_id_event(paper_id: str) -> str:
+    """Event part of a modern ID: 2024.findings-emnlp.12 -> findings-emnlp."""
+    match = re.fullmatch(r'\d{4}\.([A-Za-z0-9_-]+)\.\d+', paper_id)
+    return match.group(1).lower() if match else ''
+
+
+def _acl_id_matches(paper_id: str, venue: str = None, year: int = None) -> bool:
+    """Client-side venue/year filter; the hosted search ignores both."""
+    found_year = _acl_id_year(paper_id)
+    if year and found_year and found_year != str(year):
+        return False
+    if not venue:
+        return True
+    key = venue.lower()
+    event = _acl_id_event(paper_id)
+    if event:
+        events = ACL_VENUES.get(key, {}).get('events', [key])
+        return any(event == e or event.startswith(e + '-') for e in events)
+    if key in _LEGACY_LETTER:
+        return bool(_LEGACY_LETTER[key]) and paper_id.startswith(_LEGACY_LETTER[key])
+    return True   # an unlisted venue cannot be read from a legacy ID
+
+
+def _gsc_hits(page, venue: str = None, year: int = None) -> list[tuple[str, str]]:
+    """(paper_id, title) from Google Programmable Search rows, in page order.
+
+    Ads, promotions and hits that are not Anthology articles are skipped;
+    an article indexed as both page and PDF appears once.
+    """
+    hits, seen = [], set()
+    for row in page.css('.gsc-webResult'):
+        # `.gsc-results.gsc-webResult` is the container of the result rows.
+        # (Scrapling's element.css() also matches the element itself.)
+        if row.xpath('.//*[contains(concat(" ", normalize-space(@class), " "), " gsc-webResult ")]') or row.xpath('ancestor-or-self::*[contains(@class, "gsc-adBlock") or contains(@class, "promotion")]'):
+            continue
+        for link in row.css('a.gs-title, .gs-title a'):
+            attrib = getattr(link, 'attrib', {}) or {}
+            paper_id = (_acl_paper_id(attrib.get('data-ctorig', ''))
+                        or _acl_paper_id(attrib.get('href', '')))
+            if paper_id:
+                break
+        else:
+            continue
+        if paper_id in seen or not _acl_id_matches(paper_id, venue, year):
+            continue
+        seen.add(paper_id)
+        title = _SEARCH_TITLE_SUFFIX.sub('', selector_text(link, ''))
+        hits.append((paper_id, title))
+    return hits
+
+
+def _gsc_results(hits: list[tuple[str, str]], venue: str = None, year: int = None) -> dict:
+    """Article details for search hits, fetched as the standard search does."""
+    results, failed = [], []
+    for paper_id, title in hits:
+        try:
+            # Without beautifulsoup4 the hits keep their search-page titles.
+            detail = (parse_paper_detail(paper_id) or {}) if BeautifulSoup else {}
+        except ResearchError as error:
+            failed.append({'paper_id': paper_id, 'message': safe_error(error)})
+            detail = {}
+        event = _acl_id_event(paper_id)
+        results.append({
+            "paper_id": paper_id,
+            # Search titles may be cut short; the article page has the full one.
+            "title":    detail.get("title") or title or "N/A",
+            "authors":  detail.get("authors", ""),
+            "year":     _acl_id_year(paper_id) or (str(year) if year else "N/A"),
+            "venue":    (detail.get("venue_full") or (event.split('-')[0].upper() if event else '')
+                         or (venue.upper() if venue else "N/A")),
+            "doi":      detail.get("doi", ""),
+            "abstract": detail.get("abstract", ""),
+            "pdf_url":  f"{ACL_BASE}/{paper_id}.pdf",
+            "acl_url":  f"{ACL_BASE}/{paper_id}/",
+        })
+        time.sleep(0.1)  # 禮貌性延遲
+
+    if failed and len(failed) == len(results):
+        raise ResearchError(failed[0]['message'])
+    data = {"total": len(results), "results": results}
+    if failed:
+        data["detail_errors"] = failed
+    return data
+
+
 @validate_count
 def search_scrapling(query: str, count: int = 10,
                       venue: str = None, year: int = None) -> dict:
@@ -341,7 +468,6 @@ def search_scrapling(query: str, count: int = 10,
         print("   pip install 'scrapling[fetchers]' && scrapling install")
         raise ResearchError("acl_search.py/search_scrapling failed") from None
 
-    import urllib.parse
     params = urllib.parse.urlencode({"q": query})
     if venue:
         params += f"&filter=venue:{venue.upper()}"
@@ -359,6 +485,14 @@ def search_scrapling(query: str, count: int = 10,
         raise ResearchError("acl_search.py/search_scrapling failed" + ": " + safe_error(e)) from None
     validate_search_page(page)
 
+    # The Anthology search page renders Google Programmable Search results.
+    hits = _gsc_hits(page, venue=venue, year=year)
+    if hits:
+        data = _gsc_results(hits[:count], venue=venue, year=year)
+        print(f"  ✅ [Scrapling] 找到 {len(data['results'])} 筆")
+        return data
+
+    # Earlier Anthology search layouts.
     items = (
         page.css('.search-result-title') or
         page.css('p.d-sm-flex') or
