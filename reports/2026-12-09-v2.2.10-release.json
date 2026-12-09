@@ -1,0 +1,73 @@
+{
+  "version": "2.2.10",
+  "date": "2026-12-09",
+  "change_kind": "repairs_dependency_upgrade_and_acl_parser",
+  "includes_unreleased": [
+    "2.2.8",
+    "2.2.9"
+  ],
+  "previous_release": "2.2.7",
+  "source_suite": {
+    "tests": 641,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 641,
+    "accepted": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "extracted_cli": {
+    "doctor": true,
+    "capabilities": true,
+    "plan": true,
+    "providers": 16,
+    "manifest_version": "2.2.10"
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "acceptance_runner_unchanged": true
+  },
+  "packaging": {
+    "files": 76,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "unix_mode_0644": true,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 61,
+    "release_computer_installation_changed": false
+  },
+  "artifacts": {
+    "inner": "dist/2.2.10/ipse-paper-research-2.2.10.zip",
+    "inner_sha256": "a5f5843e86851f19b1667fa5d76fe759d64f00120dc053554ed50b35927dc71d",
+    "inner_bytes": 409996,
+    "guide": "dist/2.2.10/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "2cc57b5fd5e284f88e53c11b76ee09eec7cf235fdaebdb7fe5796e9123d53c01",
+    "checksum": "dist/2.2.10/ipse-paper-research-2.2.10.sha256",
+    "checksum_sha256": "3f6ec2dfa29296a25bade200e3c9f467424b8c628c5750d7f415b7b054abce5e",
+    "share": "dist/ipse-paper-research-2.2.10-share.zip",
+    "share_sha256": "9ed6e1a077a7c6285a9cb444acd1fc783bead6d31fe7732b3e98dee1571ad111",
+    "share_bytes": 421281
+  },
+  "platform": "Windows / Python 3.12.14 (requirements-lock.txt)",
+  "python_syntax_files": 64,
+  "live_checks_recorded_in": "skill/references/validation.md (2.2.9 and 2.2.10 sections, 2026-12-09)",
+  "limitations": [
+    "Live provider results describe 2026-12-09 only; no API key, subscription or full-text entitlement was revalidated.",
+    "No native macOS/Linux or separate-computer installation executed.",
+    "No installation on the release computer was changed; receivers install from the guide with any agent."
+  ]
+}

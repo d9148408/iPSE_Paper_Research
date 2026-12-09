@@ -354,3 +354,7 @@ Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment, an isolated 
 A direct fetch of the same two filtered queries found 11 `.gsc-webResult` blocks on each page (the container and 10 rows), with no ads. Nine and ten of the rows, respectively, were Anthology articles. The venue and year filter kept one of each.
 
 Known limitation: Scrapling reads only the first page of Google results (10 rows), and `--venue`/`--year` are applied afterwards, so filtered searches can return fewer rows than requested. The standard search (without `--scrapling`) scans the event pages for the requested venue and year instead. The results footer for Scrapling rows reports "scanned 0", because no event pages were scanned.
+
+## 2.2.10 release verification
+
+2.2.8 and 2.2.9 were not packaged on their own. 2.2.10 is the first release after 2.2.7 and contains their changes. Record fresh source and extracted-package suite results, manifest hashes, guide acceptance and reproducible packaging for 2.2.10. Any agent can install the package; an installation on the release computer is not part of the release and is not changed by it. Preserve earlier archives and the dedicated private configuration.

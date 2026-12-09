@@ -1,6 +1,6 @@
 # API Key 申請、設定與驗證
 
-適用 iPSE Paper Research 2.2.7；官方入口核對日期為 2026-12-04。這份文件解釋目前程式如何使用設定。供應商方案、核准與配額會變動，依各節官方連結為準，不保證免費無限使用。
+適用 iPSE Paper Research 2.2.10；官方入口核對日期為 2026-12-04。這份文件解釋目前程式如何使用設定。供應商方案、核准與配額會變動，依各節官方連結為準，不保證免費無限使用。
 
 ## 先決定需要哪些設定
 
@@ -68,7 +68,7 @@ arXiv、ACL Anthology、HF Papers 沒有本工具對應的 Key 欄位；HF Paper
 
 登入 [Elsevier Developer Portal](https://dev.elsevier.com/)，按網站申請入口登記應用與研究用途，取得 Key 後填入 `ELSEVIER_API_KEY`。另確認需要的搜尋／全文 API 已核准，並向圖書館核對機構訂閱與適用網路；參見 [認證說明](https://dev.elsevier.com/tecdoc_api_authentication.html) 與 [Key 設定](https://dev.elsevier.com/api_key_settings.html)。
 
-Key 是應用身分識別，不自動授予資料或產品存取權。若服務要求額外 institutional token 或不同接入流程，須先確認本模組是否支援；2.2.7 沒有另設此類 Token 欄位。不要將其他憑證硬塞進 `ELSEVIER_API_KEY`。
+Key 是應用身分識別，不自動授予資料或產品存取權。若服務要求額外 institutional token 或不同接入流程，須先確認本模組是否支援；2.2.10 沒有另設此類 Token 欄位。不要將其他憑證硬塞進 `ELSEVIER_API_KEY`。
 
 ## Springer Nature：兩個產品的 Key
 
@@ -96,7 +96,7 @@ Key 是應用身分識別，不自動授予資料或產品存取權。若服務�
 
 [官方 TDM 政策](https://taylorandfrancis.com/our-policies/textanddatamining/) 要求依適用協議使用內容，並建議聯絡出版社取得接入支援。使用官方頁面提供的聯絡方式，說明機構、研究用途、範圍與預計流量，確認核准的端點及憑證類型。
 
-目前沒有從該官方指南確認到一個保證人人可自助領取本模組相容 Token 的流程。2.2.7 的 `TANDF_API_KEY` 會供其 TDM 下載路徑嘗試使用；只有出版社確認相容時再填入。若取得的介面不同，應視為需調整整合，而非不停嘗試 Token。無 Key 書目搜尋使用 Crossref。
+目前沒有從該官方指南確認到一個保證人人可自助領取本模組相容 Token 的流程。2.2.10 的 `TANDF_API_KEY` 會供其 TDM 下載路徑嘗試使用；只有出版社確認相容時再填入。若取得的介面不同，應視為需調整整合，而非不停嘗試 Token。無 Key 書目搜尋使用 Crossref。
 
 ## SerpAPI / Google Scholar：`SERPAPI_KEY`
 

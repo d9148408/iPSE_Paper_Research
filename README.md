@@ -4,10 +4,10 @@
 
 本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
 
-**目前技能版本：2.2.7。** Python 3.11 以上；建議獨立虛擬環境。支援 Windows、macOS、Linux 的執行介面；本版完整驗收在 Windows / Python 3.12.5 完成，其他平台仍須在接收端驗證。
+**目前技能版本：2.2.10。** Python 3.11 以上；建議獨立虛擬環境。支援 Windows、macOS、Linux 的執行介面；本版完整驗收在 Windows / Python 3.12.14 完成，其他平台仍須在接收端驗證。
 
-- [下載 2.2.7 分享包](dist/ipse-paper-research-2.2.7-share.zip) · [完整安裝指令](dist/2.2.7/INSTALL_AGENT_zh-TW.md) · [SHA-256 校驗檔](dist/2.2.7/ipse-paper-research-2.2.7.sha256)
-- [API Key 申請與設定](docs/API_KEYS.md) · [技能操作規則](skill/SKILL.md) · [修正與驗證結果](reports/2026-12-04-v2.2.7-release.md)
+- [下載 2.2.10 分享包](dist/ipse-paper-research-2.2.10-share.zip) · [完整安裝指令](dist/2.2.10/INSTALL_AGENT_zh-TW.md) · [SHA-256 校驗檔](dist/2.2.10/ipse-paper-research-2.2.10.sha256)
+- [API Key 申請與設定](docs/API_KEYS.md) · [技能操作規則](skill/SKILL.md) · [修正與驗證結果](reports/2026-12-09-v2.2.10-release.md)
 
 ## 功能
 
@@ -22,7 +22,7 @@
 
 ## 資料來源與有／無 API Key 的差別
 
-下表描述 **2.2.7 實作能力**，不是遠端服務即時可用性的保證。Key 通常提供身分識別、配額或 API 使用資格；全文訂閱與文章授權是另一件事。
+下表描述 **2.2.10 實作能力**，不是遠端服務即時可用性的保證。Key 通常提供身分識別、配額或 API 使用資格；全文訂閱與文章授權是另一件事。
 
 | 來源／`--source` | 不設定 API Key | 設定後的用途 | 本工具全文能力 |
 |---|---|---|---|
@@ -51,21 +51,21 @@
 
 Agent 必須能執行 Python、讀寫檔案並連線 HTTPS，也可透過遠端主機或容器執行。只有聊天能力的 Agent 無法單靠 ZIP 執行技能。
 
-1. 下載 [2.2.7 分享包](dist/ipse-paper-research-2.2.7-share.zip)，解壓到探索目錄以外的暫存位置。外層應只有同版指南、技能 ZIP、SHA-256 檔。
-2. 依 [完整安裝指令](dist/2.2.7/INSTALL_AGENT_zh-TW.md) 校驗後再解壓技能 ZIP；內層根目錄為 `ipse-paper-research/`，含 67 個正式檔案及套件 manifest。
+1. 下載 [2.2.10 分享包](dist/ipse-paper-research-2.2.10-share.zip)，解壓到探索目錄以外的暫存位置。外層應只有同版指南、技能 ZIP、SHA-256 檔。
+2. 依 [完整安裝指令](dist/2.2.10/INSTALL_AGENT_zh-TW.md) 校驗後再解壓技能 ZIP；內層根目錄為 `ipse-paper-research/`，含 76 個正式檔案及套件 manifest。
 3. 確認 Agent 實際技能或工具目錄，盤點所有同名技能，只保留一個啟用版本。舊版備份移到所有探索根目錄以外。
 4. 在技能目錄外建立 Python 3.11+ 環境，安裝技能的 `scripts/requirements.txt`；完整驗收再加 `scripts/requirements-test.txt`。先離線測試，再切換正式目錄。
 5. 執行 `manage_skill.py init-config`，完成下節設定與安裝後檢查，再接入 Agent。
 
-支援 `SKILL.md` 的 Agent 只註冊完整套件目錄一次。例如僅當 Agent 已設定探索 `~/.agents/skills/` 時，才安裝到 `~/.agents/skills/ipse-paper-research/`。沒有技能探索器的 Agent，可註冊固定 Python 執行檔及 `scripts/paper_research.py` 為命令工具，並提供 [SKILL.md](skill/SKILL.md) 作使用規則。參數逐項傳遞，不把查詢拼接成 shell 程式碼。
+支援 `SKILL.md` 的 Agent 只註冊完整套件目錄一次。例如 Agent 的技能探索目錄為 `<skills-root>` 時，安裝到 `<skills-root>/ipse-paper-research/`；實際位置依各 Agent 的設定，本專案不限定特定 Agent。沒有技能探索器的 Agent，可註冊固定 Python 執行檔及 `scripts/paper_research.py` 為命令工具，並提供 [SKILL.md](skill/SKILL.md) 作使用規則。參數逐項傳遞，不把查詢拼接成 shell 程式碼。
 
 可直接交給 Agent：
 
-> 請依分享包的 INSTALL_AGENT_zh-TW.md 安裝 iPSE Paper Research 2.2.7。先校驗雜湊、盤點重複技能，在獨立 Python 環境測試，再保留唯一啟用入口。保留既有專用 .env，不讀取其他工具設定、不輸出 Key。回報安裝位置、設定路徑、依賴、離線測試與小量線上驗證結果。
+> 請依分享包的 INSTALL_AGENT_zh-TW.md 安裝 iPSE Paper Research 2.2.10。先校驗雜湊、盤點重複技能，在獨立 Python 環境測試，再保留唯一啟用入口。保留既有專用 .env，不讀取其他工具設定、不輸出 Key。回報安裝位置、設定路徑、依賴、離線測試與小量線上驗證結果。
 
-技能 ZIP SHA-256：`c440a8d451372e0c431858d4bd9bc4faabe4f6ffac4ac28a02cd1a916f340e99`。
+技能 ZIP SHA-256：`a5f5843e86851f19b1667fa5d76fe759d64f00120dc053554ed50b35927dc71d`。
 
-外層分享 ZIP SHA-256：`5cac3d9adf3bdd316084dd36f4ecf163daa8b6f91019203e42b7fa01543a3929`。雜湊檢查傳輸完整性，不是數位簽章。升級、去重與失敗回復依完整指南處理，不直接覆蓋舊安裝。
+外層分享 ZIP SHA-256：`9ed6e1a077a7c6285a9cb444acd1fc783bead6d31fe7732b3e98dee1571ad111`。雜湊檢查傳輸完整性，不是數位簽章。升級、去重與失敗回復依完整指南處理，不直接覆蓋舊安裝。
 
 ## 安裝方式二：從 repository 執行 CLI
 
@@ -242,7 +242,7 @@ Crossref／OpenAlex 查到的 DOI 可交給 Unpaywall 等全文路徑；`crossre
 & $ipsePython -B -X utf8 -m unittest discover -s "$ipseSkill\tests" -v
 ```
 
-正式安裝改用技能的 `scripts/requirements-test.txt`，並保有 runtime 依賴。本版原始碼與解壓版各 **451 項通過**；正式安裝另完成逐檔校驗與離線 CLI 檢查，屬已記錄的 Windows 發行驗證，不代表每次 API 都成功，也不替代接收端驗收。見 [報告](reports/2026-12-04-v2.2.7-release.md) 及 [平台測試規則](skill/references/validation.md)。
+正式安裝改用技能的 `scripts/requirements-test.txt`，並保有 runtime 依賴。本版原始碼與解壓版各 **641 項通過**，屬已記錄的 Windows 發行驗證，不代表每次 API 都成功，也不替代接收端驗收。見 [報告](reports/2026-12-09-v2.2.10-release.md) 及 [平台測試規則](skill/references/validation.md)。
 
 ## 專案結構與歷史
 
@@ -255,8 +255,8 @@ requirements.txt        CLI runtime 依賴入口
 requirements-dev.txt    完整回歸依賴入口
 ```
 
-Git 納入 2.2.3 至 2.2.7 發行包，更早版本保留在維護端。原始稽核、runtime、搜尋結果、PDF、實際 `.env` 不上傳；正式回歸測試保留與上傳，一次性產物依可重建性清理。詳見 [專案結構](docs/PROJECT_LAYOUT.md)。
+Git 納入 2.2.3 至 2.2.10 發行包，更早版本保留在維護端。原始稽核、runtime、搜尋結果、PDF、實際 `.env` 不上傳；正式回歸測試保留與上傳，一次性產物依可重建性清理。詳見 [專案結構](docs/PROJECT_LAYOUT.md)。
 
-2.2.7 將開發單位與莊曜禎老師署名加入技能和安裝文件，更新版本資訊並重新封裝。功能沿用 2.2.6，既有 451 項測試保留不變；歷史 ZIP、指南與校驗檔皆保留原內容。後續流程見 [DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+2.2.10 是 2.2.7 之後的第一個發行版，包含未單獨封裝的 2.2.8、2.2.9：修正三輪獨立審查發現的 PDF 身分判定、批次、設定、書目與各來源問題，將 Scrapling 升到 0.5.3，並讓 ACL Anthology 的 `--scrapling` 讀取網站目前的搜尋結果。回歸測試由 451 項增為 641 項；歷史 ZIP、指南與校驗檔皆保留原內容。後續流程見 [DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
 程式庫公開可讀，目前未附另行指定的軟體授權條款，不宣稱採用某一開源授權。第三方套件依各自授權，論文及 API 資料須遵守來源的使用與再散布條件。
