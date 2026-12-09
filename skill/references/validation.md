@@ -343,4 +343,14 @@ ACL Anthology's search page now renders Google Programmable Search results, so `
 
 Fixture results (offline, Windows, Python 3.12.14, Scrapling 0.5.3, blank configuration, no credentials): the full suite ran 641 tests, OK, with no failures, errors or skips, both in the 2.2.9 lock environment and in the `requirements-dev.txt` environment (`pip check` clean).
 
-Live checks: none were run for this version. The Google result markup was taken from the 2026-12-09 live observation recorded under 2.2.9; whether `--scrapling` returns rows on a given day still depends on the hosted search rendering in the fetched browser.
+Live checks, 2026-12-09, Scrapling 0.5.3 with the lock environment, an isolated home with a blank configuration from `manage_skill.py init-config`, and the 2.2.9 browser folder. Cloudflare solving was off and no PDF was downloaded. These record provider behavior on that day, not software correctness, and are separate from the fixture results above:
+
+| Route | Result |
+| --- | --- |
+| `acl_search.py -q "named entity recognition" --scrapling -n 3` | Exit 0; 3 rows parsed from the Google results, no fallback: W03-0419, N16-1030, 2024.naacl-short.49, with authors, venue and DOI from the article pages |
+| `acl_search.py -q "machine translation" --scrapling -n 3 --venue emnlp --year 2023` | Exit 0; 1 row (2023.emnlp-main.1036) and the "first results page only" notice |
+| `acl_search.py -q "BERT pre-training" --scrapling -n 2 --year 2019` | Exit 0; 1 row (N19-1423, full title from `citation_title`) and the same notice |
+
+A direct fetch of the same two filtered queries found 11 `.gsc-webResult` blocks on each page (the container and 10 rows), with no ads. Nine and ten of the rows, respectively, were Anthology articles. The venue and year filter kept one of each.
+
+Known limitation: Scrapling reads only the first page of Google results (10 rows), and `--venue`/`--year` are applied afterwards, so filtered searches can return fewer rows than requested. The standard search (without `--scrapling`) scans the event pages for the requested venue and year instead. The results footer for Scrapling rows reports "scanned 0", because no event pages were scanned.
