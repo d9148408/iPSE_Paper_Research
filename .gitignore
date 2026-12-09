@@ -22,12 +22,14 @@
 !/dist/2.2.6/
 !/dist/2.2.7/
 !/dist/2.2.10/
+!/dist/2.2.11/
 !/dist/ipse-paper-research-2.2.3-share.zip
 !/dist/ipse-paper-research-2.2.4-share.zip
 !/dist/ipse-paper-research-2.2.5-share.zip
 !/dist/ipse-paper-research-2.2.6-share.zip
 !/dist/ipse-paper-research-2.2.7-share.zip
 !/dist/ipse-paper-research-2.2.10-share.zip
+!/dist/ipse-paper-research-2.2.11-share.zip
 
 # Credentials, environments, caches and generated research outputs.
 **/.env
