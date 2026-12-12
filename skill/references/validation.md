@@ -377,3 +377,18 @@ Six independent reviewers read the 2.2.10 source offline (blocked network, tempo
 - Installation guide: the offline-acceptance commands no longer redirect native stderr while `$ErrorActionPreference` is `Stop`, which Windows PowerShell 5.1 turns into a terminating error even when every test passes. The commands now run through a helper that reads the exit code and writes the log as UTF-8; the same block was run under Windows PowerShell 5.1 and PowerShell 7.6. The macOS/Linux block now checks the ZIP hash and size, extracts, verifies the package, and only then creates the environment.
 
 Suspected issues that depend on live provider behavior were not changed without documentation or live evidence: Wiley TDM DOI encoding, the Taylor & Francis TDM endpoint, IEEE DOI lookup through free-text search, markup in Springer Meta API fields, Hugging Face and Google Scholar markup variants.
+
+## 2.2.12 Elsevier full-text XML fallback
+
+Finding (confirmed live on 2026-12-12): for subscribed Elsevier articles that a browser on the same network opens in full, the Elsevier article API answered the PDF request with `X-ELS-Status: WARNING - Response limited to first page because requestor not entitled to resource`, while the same key from the same address received the complete article as XML (`view=FULL`, `X-ELS-Status: OK`). 2.2.11 requested only the PDF and therefore reported these articles as unavailable. For an article outside the subscription the FULL view answered HTTP 400 (`INVALID_INPUT`), and the default XML view held only metadata and the abstract.
+
+2.2.12 requests the FULL XML view after a first-page-only PDF reply and keeps it only as described in SKILL.md (Elsevier full-text XML). `test_release_2212_elsevier_xml.py` covers the fallback on both download routes, the 400 and abstract-only refusals, DOI mismatch, missing key, version policy and item stage, cache reuse, changed bytes with `.previous-<hash>.xml`, batch reuse, the summary line, DTD/entity refusal and the script-free HTML. Its fixtures are synthetic; they do not show what Elsevier serves.
+
+Live evidence (one network address recognised for a subscription, configured key; not a guarantee for other requesters):
+
+- Four subscribed articles (Hydrometallurgy 2013 and 2010, Calphad 2013, International Journal of Mineral Processing 2011) were saved as identity-verified XML with HTML reading copies; each PDF reply was first-page-only.
+- An open-access article (Chemical Engineering Science 2025) was still saved as a PDF without an XML request.
+- An article outside the subscription (Journal of Molecular Biology 2010) received HTTP 400 for the FULL view and stayed unavailable.
+- A seven-DOI batch with `--source elsevier unpaywall --download` and an ordinary `--resume` re-ran only the failed jobs; the four XML jobs were reused.
+
+Known limitations: the HTML has no figures or images, and its layout and page numbers differ from the PDF. Supplementary files are listed, not fetched. A stored XML is reused before a PDF is requested again. A PII-only `--scrapling` download has no XML fallback.

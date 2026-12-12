@@ -35,6 +35,14 @@ def reusable(job, download):
     def current(artifact):
         # Only a check: nothing is written. A saved result that earlier
         # validation rules decided is not reused; the job runs again instead.
+        if artifact.get('artifact_kind') == 'fulltext_xml':
+            from elsevier_fulltext import fulltext_record
+            record = fulltext_record(Path(artifact['artifact']))
+            html = artifact.get('readable_html')
+            return (record is not None and not record.get('_judged_again')
+                    and isinstance(html, str) and Path(html).is_file()
+                    and record['validation'].get('identity_status')
+                    == (artifact.get('validation') or {}).get('identity_status'))
         record = _cached_pdf_record(Path(artifact['artifact']))
         return (record is not None and not record.get('_judged_again')
                 and record['validation'].get('identity_status')
@@ -196,7 +204,7 @@ def relocate(report, manifest, requested, parser):
 
     def visit(item):
         if isinstance(item, dict):
-            for key in ('artifact', 'manifest'):
+            for key in ('artifact', 'manifest', 'readable_html'):
                 if isinstance(item.get(key), str) and Path(item[key]).is_absolute():
                     item[key] = str(moved(item[key]))
             for value in item.values():

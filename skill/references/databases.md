@@ -21,7 +21,7 @@ python arxiv_download.py -q "BERT" --scrapling --download
 ```
 
 ## 2. Elsevier — `elsevier_search.py` → `elsevier_papers/`
-API mode requires `ELSEVIER_API_KEY`; full text depends on article rights and service entitlement. PII stays separate from DOI and can use the native PII retrieval route.
+API mode requires `ELSEVIER_API_KEY`; full text depends on article rights and service entitlement. PII stays separate from DOI and can use the native PII retrieval route. When the PDF reply is first-page-only, a DOI download requests the full-text XML (`view=FULL`) and saves `<name>.xml`, `<name>.xml.json` and an HTML reading copy `<name>.html` without figures (see SKILL.md, Elsevier full-text XML). Requesters without entitlement receive HTTP 400 for that view.
 ```bash
 python elsevier_search.py -q "deep learning" -n 5 --download
 python elsevier_search.py -q "TITLE(neural network) AND SRCTITLE(Neurocomputing)" -n 5 --download
