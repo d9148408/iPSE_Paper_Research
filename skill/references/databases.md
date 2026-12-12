@@ -94,7 +94,7 @@ API modes ask `keyword:"…"` first, then the phrase, then all words, because th
 Abstract field: `{"h1":"Abstract","p":"..."}` — script auto-unpacks `"p"` key
 
 ## 9. PubMed / NCBI — `pubmed_search.py` → `pubmed_papers/`
-`NCBI_API_KEY` is optional; configure your own key to use the higher account rate limit. PMC OA PDF availability depends on the article and dataset.
+`NCBI_API_KEY` is optional; configure your own key to use the higher account rate limit. PMC OA PDF availability depends on the article and dataset. A PMC version kept only as JATS XML (for example a TDM-licensed NIH author manuscript) is saved as `<name>.xml`, `<name>.xml.json` and an HTML reading copy without figures (see SKILL.md, PMC JATS XML).
 ```bash
 python pubmed_search.py -q "large language model clinical NLP" -n 5 --download
 python pubmed_search.py --pmid 37378672 --download

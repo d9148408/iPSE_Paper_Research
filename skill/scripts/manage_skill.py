@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.2.12'
+VERSION = '2.2.13'
 CORE = ['requests', 'beautifulsoup4', 'arxiv', 'scholarly', 'PyGithub', 'pypdf']
 
 
