@@ -392,3 +392,15 @@ Live evidence (one network address recognised for a subscription, configured key
 - A seven-DOI batch with `--source elsevier unpaywall --download` and an ordinary `--resume` re-ran only the failed jobs; the four XML jobs were reused.
 
 Known limitations: the HTML has no figures or images, and its layout and page numbers differ from the PDF. Supplementary files are listed, not fetched. A stored XML is reused before a PDF is requested again. A PII-only `--scrapling` download has no XML fallback.
+
+## 2.2.13 PMC JATS full-text fallback
+
+Finding (2026-12-12 survey after 2.2.12, see the 2.2.12 section for Elsevier): among the other providers, the PMC Article Datasets hold article versions as JATS XML and text without a PDF, notably NIH author manuscripts under the `TDM` licence (`is_pmc_openaccess` false, no `pdf_url`). 2.2.12 used only PMC versions marked open access with a PDF, so these articles were unavailable even though NLM publishes them. Taylor & Francis articles that a browser on a subscribed network opens in full were refused (HTTP 403) on every PDF route, but Taylor & Francis documents no XML API and Crossref lists no text-mining links for them, so 2.2.13 does not change that route. Springer and IEEE offer subscription XML only through separately contracted, chargeable keys; Wiley's Crossref `full-xml` links are undocumented and were not tested with an entitled article.
+
+2.2.13 adds the PMC XML fallback described in SKILL.md (PMC JATS XML) and moves the XML storage, sidecar, HTML and reuse code into one shared store (`fulltext_store.py`). Elsevier sidecars from 2.2.12 remain valid, and Elsevier HTML output is byte-identical (13 stored Elsevier responses compared). `test_release_2213_pmc_xml.py` covers the PubMed and OA-fallback routes, PDF-before-XML order, MD5, bucket path, DOI and PMCID conflicts, version policy, reuse, batch resume, DTD refusal, the HTML and the shared store. Its fixtures are synthetic.
+
+Live evidence (2026-12-12, one network address and one configuration):
+
+- PubMed `--pmid 36350991` (Science Translational Medicine, PMC10000016): no PMC PDF; saved the TDM-licensed author manuscript as identity-verified XML with an HTML reading copy, `accepted` version. A second run reused it without a request.
+- Unpaywall `--doi 10.1126/scitranslmed.abo4997`: the best OA PDF location (the PMC website) answered HTTP 403; the shared OA fallback saved the same manuscript as XML.
+- Wiley `10.1111/mmi.14769` and Springer `10.1038/s41440-020-0481-6`, both NIH manuscripts in PMC, were saved from the publisher as PDFs; no XML request was made.

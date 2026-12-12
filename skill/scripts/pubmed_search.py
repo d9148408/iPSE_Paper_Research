@@ -34,7 +34,8 @@ PDF 下載來源（優先順序）：
     NCBI_EMAIL     - 使用者在專用設定檔填寫的聯絡信箱
 """
 
-from research_common import download_pmc_pdf, download_oa_fallback
+from research_common import download_pmc_pdf, download_pmc_xml, download_oa_fallback
+import fulltext_store
 from research_cli import add_common_arguments, configure_common, capture_records, STATE
 from research_common import (selector_text, validate_count, positive_int, validate_cli, validate_search_page, require_doi, normalize_doi, arxiv_identity, atom_root, safe_session_get, record_unavailable, RECOVERABLE_ERRORS, ResearchError, safe_get, safe_post, safe_error, retry_delay,
                              pdf_path, cached_pdf, save_pdf, checked_download, run_cli, RetryDeferred)
@@ -600,10 +601,13 @@ def download_pdf(paper: dict, output_dir: Path) -> bool:
     pmid   = paper.get("pmid", "")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    filepath = pdf_path(output_dir, title, "pmid:" + (paper.get("pmid") or paper.get("doi") or paper.get("pmc_id") or ""))
+    identity = "pmid:" + (paper.get("pmid") or paper.get("doi") or paper.get("pmc_id") or "")
+    filepath = pdf_path(output_dir, title, identity)
 
     if cached_pdf(filepath):
         print(f"    ✅ 已存在：{filepath.name}")
+        return True
+    if fulltext_store.cached_fulltext(filepath, identity):
         return True
 
     # ── 方案 1：PMC OA PDF ──
@@ -612,6 +616,9 @@ def download_pdf(paper: dict, output_dir: Path) -> bool:
         ref_url = f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc_id}/"
         print(f"    ⬇️  PMC OA：{title[:55]}...")
         if download_pmc_pdf(pmc_id, filepath, expected_doi=doi):
+            return True
+        # NLM keeps some versions, such as TDM-licensed author manuscripts, as XML only.
+        if download_pmc_xml(pmc_id, filepath, expected_doi=doi, identity=identity):
             return True
 
     # Shared checked_download performs the DOI-verified OA fallback once.

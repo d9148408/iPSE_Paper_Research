@@ -36,7 +36,7 @@ def reusable(job, download):
         # Only a check: nothing is written. A saved result that earlier
         # validation rules decided is not reused; the job runs again instead.
         if artifact.get('artifact_kind') == 'fulltext_xml':
-            from elsevier_fulltext import fulltext_record
+            from fulltext_store import fulltext_record
             record = fulltext_record(Path(artifact['artifact']))
             html = artifact.get('readable_html')
             return (record is not None and not record.get('_judged_again')

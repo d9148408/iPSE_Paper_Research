@@ -4,24 +4,25 @@ The Elsevier article API may serve a subscribed article's full text as XML while
 its PDF answer is limited to the first page. The XML is kept byte for byte; the
 HTML beside it is a derived reading copy that has no figures or images.
 """
-from datetime import datetime, timezone
-from hashlib import sha256
 from html import escape
 from pathlib import Path
-import json
 import re
-import tempfile
+import sys
 import xml.etree.ElementTree as ET
 
-from research_common import (ResearchError, SETTINGS, _ARTICLE_CONTEXT, _DOWNLOAD_ARTIFACTS, _atomic_write,
-                             _cleanup_temporary, _preserve_replaced, _replace_file, doi_path, safe_data,
-                             safe_error, version_allowed)
+import fulltext_store as store
+from fulltext_store import (InvalidFullTextError, usable, render_math, safe_id as _safe_id, id_attr as _id,
+                            text as _text, local as _local, space as _space, flat as _flat, words as _words,
+                            comparable as _comparable)
+from research_common import SETTINGS, doi_path, safe_error
 from research_identifiers import normalize_doi
 
 KIND = 'elsevier_fulltext_xml'
-VALIDATION_VERSION = 'elsevier-xml-evidence-v1'
+VALIDATION_PREFIX = 'elsevier-xml-evidence-'
+VALIDATION_VERSION = VALIDATION_PREFIX + 'v1'
 RENDERER_VERSION = 'elsevier-xml-html-v1'
 FORMAT = 'elsevier-fulltext-xml'
+NO_BODY = 'the API did not serve the full text'
 
 NS = {
     'sv': 'http://www.elsevier.com/xml/svapi/article/dtd',
@@ -38,30 +39,6 @@ CE, JA, SB, MML = NS['ce'], NS['ja'], NS['sb'], NS['mml']
 XML_LANG = '{http://www.w3.org/XML/1998/namespace}lang'
 # Final stages of an Elsevier item; S100 is the accepted manuscript.
 _STAGES = {'S100': 'accepted', 'S200': 'published', 'S250': 'published', 'S300': 'published', 'S350': 'published'}
-
-
-class InvalidFullTextError(ResearchError):
-    """The XML is not a usable full text of the requested article."""
-
-
-def _local(tag):
-    return tag.rpartition('}')[2] if isinstance(tag, str) else ''
-
-
-def _space(tag):
-    return tag[1:].partition('}')[0] if isinstance(tag, str) and tag.startswith('{') else ''
-
-
-def _flat(element):
-    return ' '.join(''.join(element.itertext()).split()) if element is not None else ''
-
-
-def _words(elements):
-    return sum(len(''.join(element.itertext()).split()) for element in elements)
-
-
-def _comparable(text):
-    return re.sub(r'[\W_]+', '', str(text or '').casefold())
 
 
 def parse_xml(data: bytes):
@@ -132,12 +109,8 @@ def judge(facts: dict, expected: dict, identity: str) -> dict:
                                             'tables', 'formulas', 'references')}}
 
 
-def usable(validation: dict) -> bool:
-    return (validation.get('identity_status') in ('identity_verified', 'needs_review')
-            and validation.get('document_kind') == 'article_full_text' and validation.get('body_words', 0) > 0)
-
-
-def _provenance(facts, source_url, fallback_from):
+def provenance(facts, source_url, context):
+    fallback_from = context.get('fallback_from', 'pdf_first_page_only')
     return {'source': 'api.elsevier.com', 'host_type': 'publisher', 'format': 'text/xml',
             'license': facts['licence'], 'open_access': facts['open_access'], 'item_stage': facts['item_stage'],
             'publication_version': _STAGES.get(facts['item_stage'], 'unknown'),
@@ -147,14 +120,6 @@ def _provenance(facts, source_url, fallback_from):
 
 # ── Readable HTML ─────────────────────────────────────────────────────────────
 
-_MATH_ELEMENTS = {'math', 'mi', 'mn', 'mo', 'ms', 'mtext', 'mspace', 'mrow', 'mfrac', 'msqrt', 'mroot', 'mstyle',
-                  'merror', 'mpadded', 'mphantom', 'menclose', 'msub', 'msup', 'msubsup', 'munder', 'mover',
-                  'munderover', 'mmultiscripts', 'mprescripts', 'none', 'mtable', 'mtr', 'mtd', 'mlabeledtr', 'semantics'}
-_MATH_TOKENS = {'mi', 'mn', 'mo', 'ms', 'mtext'}
-_MATH_ATTRIBUTES = {'mathvariant', 'display', 'fence', 'separator', 'stretchy', 'symmetric', 'largeop',
-                    'movablelimits', 'accent', 'accentunder', 'linethickness', 'columnalign', 'rowalign',
-                    'columnspan', 'rowspan', 'lspace', 'rspace', 'width', 'height', 'depth', 'scriptlevel',
-                    'displaystyle', 'notation', 'form'}
 _INLINE = {'italic': 'i', 'bold': 'b', 'sup': 'sup', 'inf': 'sub', 'underline': 'u', 'monospace': 'code',
            'small-caps': 'span class="sc"', 'sans-serif': 'span', 'chem': 'span class="chem"'}
 _ABSTRACTS = {'author-highlights': 'Highlights', 'graphical': 'Graphical abstract', 'author': 'Abstract'}
@@ -172,20 +137,6 @@ th{background:#f3f3f3}.tfn,.notes{font-size:.88rem;color:#444}.tfn .p{display:in
 ol.refs{list-style:none;padding-left:0}ol.refs li{margin:.35rem 0;font-size:.92rem}
 .raw{white-space:pre-wrap}.keywords{font-family:system-ui,sans-serif}
 """
-
-
-def _safe_id(value):
-    value = str(value or '').split()[0] if str(value or '').split() else ''
-    return value if re.fullmatch(r'[A-Za-z][\w.-]{0,80}', value) else ''
-
-
-def _id(element):
-    value = _safe_id(element.get('id'))
-    return f' id="{value}"' if value else ''
-
-
-def _text(value):
-    return escape(value or '', quote=False)
 
 
 class _Renderer:
@@ -262,30 +213,7 @@ class _Renderer:
         return self.children(element)
 
     def math(self, element):
-        name = _local(element.tag)
-        if _space(element.tag) != MML:
-            return _text(''.join(element.itertext()))
-        if name in ('annotation', 'annotation-xml'):
-            return ''
-        if name == 'mfenced':
-            opening, closing = element.get('open', '('), element.get('close', ')')
-            separators = ''.join(str(element.get('separators', ',')).split())
-            parts = []
-            for index, child in enumerate(element):
-                if index and separators:
-                    parts.append(f'<mo separator="true">{_text(separators[min(index - 1, len(separators) - 1)])}</mo>')
-                parts.append(self.math(child))
-            return f'<mrow><mo fence="true">{_text(opening)}</mo>{"".join(parts)}<mo fence="true">{_text(closing)}</mo></mrow>'
-        token = name in _MATH_TOKENS
-
-        def text(value):
-            return _text(value) if token else _text(value) if (value or '').strip() else ''
-        inner = text(element.text) + ''.join(self.math(child) + text(child.tail) for child in element)
-        if name not in _MATH_ELEMENTS:
-            return inner
-        attributes = ''.join(f' {key}="{escape(str(value))}"' for key, value in sorted(element.attrib.items())
-                             if key in _MATH_ATTRIBUTES)
-        return f'<{name}{attributes}>{inner}</{name}>'
+        return render_math(element)
 
     # Blocks.
     def heading(self, element, level, fallback=''):
@@ -550,163 +478,22 @@ def render_html(root, facts, source_name) -> str:
     return _Renderer(root, facts).document(source_name)
 
 
-# ── Storage, evidence and reuse ───────────────────────────────────────────────
+# ── Storage, evidence and reuse (shared with other formats) ──────────────────
 
-def paths(pdf_target: Path):
-    pdf_target = Path(pdf_target)
-    return pdf_target.with_suffix('.xml'), pdf_target.with_suffix('.xml.json'), pdf_target.with_suffix('.html')
-
-
-def _write(path: Path, data: bytes):
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.ipse-', suffix='.tmp', delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(data)
-        _preserve_replaced(path, data)
-        _replace_file(temporary, path)
-    finally:
-        _cleanup_temporary(temporary)
-
-
-def _artifact(xml_path, html_path, record, cache_hit):
-    if _DOWNLOAD_ARTIFACTS.get() is not None:
-        _DOWNLOAD_ARTIFACTS.get().append({
-            'artifact': str(xml_path.resolve()), 'artifact_kind': 'fulltext_xml', 'format': FORMAT,
-            'readable_html': str(html_path.resolve()), 'resolved_id': record.get('resolved_id', ''),
-            'sha256': record['sha256'], 'pages': None, 'cache_hit': cache_hit,
-            'validation': record['validation'], 'provenance': record['provenance']})
+paths = store.paths
+cached_fulltext = store.cached_fulltext
 
 
 def save_fulltext(data: bytes, pdf_target: Path, identity: str, source_url='', expected=None,
                   fallback_from='pdf_first_page_only') -> dict:
     """Validate and store the XML, its sidecar and the HTML reading copy."""
-    xml_path, sidecar, html_path = paths(pdf_target)
-    expected = {**(expected or {}), **(_ARTICLE_CONTEXT.get() or {})}
-    root = parse_xml(data)
-    facts = article_facts(root)
-    validation = judge(facts, expected, identity)
-    if validation['identity_status'] == 'identity_mismatch':
-        raise InvalidFullTextError('Full-text XML states a different DOI: ' + safe_error(facts['doi']))
-    if not usable(validation):
-        raise InvalidFullTextError('Full-text XML holds no article body; the API did not serve the full text')
-    provenance = _provenance(facts, source_url, fallback_from)
-    if not version_allowed(provenance['publication_version']):
-        raise ResearchError('Full-text version does not satisfy --version-policy: ' + provenance['publication_version'])
-    html_bytes = render_html(root, facts, xml_path.name).encode('utf-8')
-    xml_path.parent.mkdir(parents=True, exist_ok=True)
-    resolved = safe_error(identity) if validation['identity_status'] == 'identity_verified' else ''
-    record = safe_data({
-        'schema_version': 1, 'kind': KIND, 'validation_version': VALIDATION_VERSION,
-        'renderer_version': RENDERER_VERSION, 'identity_sha256': sha256(str(identity).strip().encode()).hexdigest(),
-        'sha256': sha256(data).hexdigest(), 'bytes': len(data), 'artifact': xml_path.name,
-        'readable_html': html_path.name, 'html_sha256': sha256(html_bytes).hexdigest(),
-        'requested_id': safe_error(identity), 'resolved_id': resolved, 'source_url': safe_error(source_url),
-        'saved_at': datetime.now(timezone.utc).isoformat(), 'expected': expected,
-        'validation': validation, 'provenance': provenance})
-    # The sidecar is written last: without it a stored XML is never reused.
-    _write(xml_path, bytes(data))
-    _write(html_path, html_bytes)
-    _atomic_write(sidecar, json.dumps(record, ensure_ascii=False, indent=2).encode())
-    _artifact(xml_path, html_path, record, False)
-    return record
-
-
-def _shape(record):
-    try:
-        return (isinstance(record, dict) and record.get('schema_version') == 1 and record.get('kind') == KIND
-                and isinstance(record.get('validation_version'), str)
-                and re.fullmatch(r'elsevier-xml-evidence-v[1-9]\d*', record['validation_version']) is not None
-                and all(isinstance(record.get(key), str) for key in ('identity_sha256', 'sha256', 'artifact',
-                                                                       'readable_html', 'requested_id', 'resolved_id'))
-                and type(record.get('bytes')) is int and isinstance(record.get('expected'), dict)
-                and isinstance(record.get('validation'), dict) and isinstance(record.get('provenance'), dict)
-                and isinstance(record['provenance'].get('publication_version'), str))
-    except TypeError:
-        return False
+    return store.save(sys.modules[__name__], data, pdf_target, identity, source_url=source_url,
+                      expected=expected, context={'fallback_from': fallback_from})
 
 
 def fulltext_record(xml_path: Path, identity=None, expected=None):
     """Current evidence for a stored XML full text, or None. Never writes."""
-    try:
-        xml_path = Path(xml_path)
-        sidecar = xml_path.with_suffix('.xml.json')
-        if xml_path.is_symlink() or sidecar.is_symlink() or not xml_path.is_file() or not sidecar.is_file():
-            return None
-        record = json.loads(sidecar.read_text(encoding='utf-8'))
-        if not _shape(record) or record['artifact'] != xml_path.name:
-            return None
-        if int(record['validation_version'].rpartition('v')[2]) > int(VALIDATION_VERSION.rpartition('v')[2]):
-            return None
-        if identity is not None and record['identity_sha256'] != sha256(str(identity).strip().encode()).hexdigest():
-            return None
-        if not version_allowed(record['provenance']['publication_version']):
-            return None
-        data = xml_path.read_bytes()
-        if len(data) != record['bytes'] or sha256(data).hexdigest() != record['sha256']:
-            return None
-        current = {**record['expected'], **(expected or {}), **(_ARTICLE_CONTEXT.get() or {})}
-        root = parse_xml(data)
-        facts = article_facts(root)
-        validation = judge(facts, current, record['requested_id'])
-        if not usable(validation):
-            return None
-        judged = {**record, 'validation': validation,
-                  'resolved_id': record['requested_id'] if validation['identity_status'] == 'identity_verified' else ''}
-        if record['validation_version'] != VALIDATION_VERSION:
-            judged['validation_version'] = VALIDATION_VERSION
-            judged['_judged_again'] = True
-        judged['_root'], judged['_facts'] = root, facts
-        return judged
-    except (OSError, ValueError, ResearchError, RecursionError):
-        return None
-
-
-def _candidates(pdf_target: Path):
-    xml_path = paths(pdf_target)[0]
-    tail = pdf_target.name.rpartition('__')[2][:-len(pdf_target.suffix) or None]
-    found = [xml_path]
-    if tail and '__' in pdf_target.name:
-        try:
-            found += sorted((path for path in pdf_target.parent.glob('*__' + glob_escape(tail) + '.xml')
-                             if path.name != xml_path.name), key=lambda path: path.name)
-        except OSError:
-            pass
-    return found
-
-
-def glob_escape(text):
-    return re.sub(r'([*?\[])', r'[\1]', text)
-
-
-def cached_fulltext(pdf_target: Path, identity: str) -> bool:
-    """Reuse a stored, still valid XML full text; refresh its HTML copy if needed."""
-    for xml_path in _candidates(Path(pdf_target)):
-        record = fulltext_record(xml_path, identity)
-        if record is None:
-            continue
-        root, facts = record.pop('_root'), record.pop('_facts')
-        judged_again = record.pop('_judged_again', False)
-        html_path = xml_path.with_suffix('.html')
-        html_bytes = render_html(root, facts, xml_path.name).encode('utf-8')
-        changed = judged_again or record.get('renderer_version') != RENDERER_VERSION
-        try:
-            if html_path.is_symlink():
-                continue
-            if not html_path.is_file() or html_path.read_bytes() != html_bytes:
-                _write(html_path, html_bytes)
-                changed = True
-            if changed:
-                record.update({'readable_html': html_path.name, 'html_sha256': sha256(html_bytes).hexdigest(),
-                               'renderer_version': RENDERER_VERSION})
-                _atomic_write(xml_path.with_suffix('.xml.json'),
-                              json.dumps(safe_data(record), ensure_ascii=False, indent=2).encode())
-        except (OSError, ResearchError) as error:
-            print('  ⚠️  無法更新可閱讀 HTML：' + safe_error(error))
-        print(f'  ✅ 已存在全文 XML：{xml_path.name}')
-        _artifact(xml_path, html_path, record, True)
-        return True
-    return False
+    return store.fulltext_record(xml_path, identity, expected)
 
 
 def retrieve(doi: str, pdf_target: Path, api_key: str, requester, url: str,

@@ -1162,13 +1162,12 @@ def cached_pdf(path: Path) -> bool:
 RECOVERABLE_ERRORS = (ResearchError, requests.RequestException, OSError, ET.ParseError)
 
 
-def download_pmc_pdf(pmcid: str, path: Path, expected_doi='') -> bool:
-    """Try DOI-matched, OA publisher versions before accepted manuscripts."""
-    if not re.fullmatch(r'PMC\d+', pmcid):
-        return False
-    if cached_pdf(path):
-        return True
-    bucket = 'https://pmc-oa-opendata.s3.amazonaws.com/'
+_PMC_BUCKET = 'https://pmc-oa-opendata.s3.amazonaws.com/'
+
+
+def _pmc_metadata(pmcid: str, expected_doi=''):
+    """Identity-checked metadata of every stored version, or None when the listing fails."""
+    bucket = _PMC_BUCKET
     failures = []
     try:
         listing = safe_get(bucket, params={'list-type': '2', 'prefix': pmcid + '.', 'delimiter': '/'}, timeout=25)
@@ -1183,7 +1182,7 @@ def download_pmc_pdf(pmcid: str, path: Path, expected_doi='') -> bool:
             raise ResearchError('PMC version count exceeds supported limit (20)')
     except RECOVERABLE_ERRORS as error:
         print('  PMC listing: ' + safe_error(error))
-        return False
+        return None
     metadata = []
     for prefix in prefixes:
         try:
@@ -1196,10 +1195,25 @@ def download_pmc_pdf(pmcid: str, path: Path, expected_doi='') -> bool:
                 require_doi(expected_doi, data.get('doi'))
             if str(data.get('version', '')) != prefix.rsplit('.', 1)[1]:
                 raise ResearchError('PMC metadata version mismatch')
-            if data.get('is_pmc_openaccess') in (True, 'yes', 'true') and data.get('pdf_url'):
-                metadata.append(data)
+            metadata.append(data)
         except (ResearchError, requests.RequestException, OSError, ValueError) as error:
             failures.append({'candidate': prefix, 'error': safe_error(error)})
+    return metadata, failures
+
+
+def download_pmc_pdf(pmcid: str, path: Path, expected_doi='') -> bool:
+    """Try DOI-matched, OA publisher versions before accepted manuscripts."""
+    if not re.fullmatch(r'PMC\d+', pmcid):
+        return False
+    if cached_pdf(path):
+        return True
+    bucket = _PMC_BUCKET
+    found = _pmc_metadata(pmcid, expected_doi)
+    if found is None:
+        return False
+    metadata, failures = found
+    metadata = [data for data in metadata
+                if data.get('is_pmc_openaccess') in (True, 'yes', 'true') and data.get('pdf_url')]
     metadata.sort(key=lambda row: (row.get('is_manuscript') in (True, 'yes', 'true'), -int(row['version'])))
     for data in metadata:
         try:
@@ -1226,6 +1240,52 @@ def download_pmc_pdf(pmcid: str, path: Path, expected_doi='') -> bool:
     return False
 
 
+def download_pmc_xml(pmcid: str, path: Path, expected_doi='', identity='') -> bool:
+    """PMC JATS XML of a version that has no usable PDF, such as a TDM-licensed author manuscript."""
+    if not re.fullmatch(r'PMC\d+', pmcid):
+        return False
+    import fulltext_store
+    import pmc_fulltext
+    identity = identity or ('doi:' + expected_doi.lower() if expected_doi else pmcid)
+    if fulltext_store.cached_fulltext(path, identity):
+        return True
+    found = _pmc_metadata(pmcid, expected_doi)
+    if found is None:
+        return False
+    metadata, failures = found
+    # The publisher version before the manuscript, the latest version first.
+    metadata = sorted((data for data in metadata if data.get('xml_url')),
+                      key=lambda row: (row.get('is_manuscript') in (True, 'yes', 'true'), -int(row['version'])))
+    for data in metadata:
+        try:
+            source = urlsplit(data['xml_url'])
+            if (source.scheme != 's3' or source.netloc != 'pmc-oa-opendata'
+                    or not source.path.startswith(f"/{pmcid}.{data['version']}/") or not source.path.endswith('.xml')):
+                raise ResearchError('PMC XML path does not match the article version')
+            url = _PMC_BUCKET + source.path.lstrip('/')
+            reply = safe_get(url, timeout=60)
+            reply.raise_for_status()
+            expected_md5 = parse_qs(source.query).get('md5', [''])[0]
+            if expected_md5 and md5(reply.content, usedforsecurity=False).hexdigest() != expected_md5:
+                raise ResearchError('PMC XML MD5 does not match metadata')
+            record = pmc_fulltext.save_fulltext(
+                reply.content, path, identity, source_url=url,
+                expected={'pmcid': pmcid, **({'doi': expected_doi} if expected_doi else {})},
+                context={'version': data['version'], 'license_code': data.get('license_code'),
+                         'is_manuscript': data.get('is_manuscript'), 'is_pmc_openaccess': data.get('is_pmc_openaccess'),
+                         'source_md5': expected_md5, 'fallback_from': 'no_pmc_pdf'})
+            print(f"  ✅ PMC 全文 XML 已驗證：{pmcid} version {data['version']}"
+                  f"（{'作者稿' if record['provenance']['is_manuscript'] else '出版版本'}，授權 {data.get('license_code') or '未標示'}），"
+                  f"{record['artifact']}")
+            print(f"     可閱讀 HTML（不含圖片）：{record['readable_html']}")
+            return True
+        except RECOVERABLE_ERRORS as error:
+            failures.append({'candidate': f"{pmcid}.{data['version']} xml", 'error': safe_error(error)})
+    for failure in failures:
+        print('  PMC candidate unavailable: ' + json.dumps(failure, ensure_ascii=False))
+    return False
+
+
 def download_oa_fallback(doi: str, title: str, output_dir: Path) -> bool:
     """Try Unpaywall OA locations, then verified DOI-to-PMC Cloud metadata."""
     email = os.environ.get("UNPAYWALL_EMAIL", "")
@@ -1233,6 +1293,9 @@ def download_oa_fallback(doi: str, title: str, output_dir: Path) -> bool:
         return False
     path = pdf_path(output_dir, title, "doi:" + doi.lower())
     if cached_pdf(path):
+        return True
+    import fulltext_store
+    if fulltext_store.cached_fulltext(path, "doi:" + doi.lower()):
         return True
     try:
         response = safe_get("https://api.unpaywall.org/v2/" + quote(doi, safe="/"),
@@ -1276,16 +1339,25 @@ def download_oa_fallback(doi: str, title: str, output_dir: Path) -> bool:
                 print("  ⚠️ OA 備援：" + safe_error(error))
         # OA metadata can omit every PDF URL. Resolve through NLM rather than
         # guessing a PDF path or reviving the retired PMC FTP/OA service.
-        converted = safe_get("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/",
-                             params={"ids": doi, "idtype": "doi", "format": "json",
-                                     "tool": "ipse-paper-research", "email": email}, timeout=25)
-        converted.raise_for_status()
-        for record in metadata_records(converted.json(), "records"):
-            pmcid = record.get("pmcid") or ""
-            if ((record.get("doi") or "").casefold() == doi.casefold()
-                    and record.get("live") not in (False, "false", "no")
-                    and re.fullmatch(r"PMC\d+", pmcid) and pmcid not in pmc_ids
-                    and download_pmc_pdf(pmcid, path, expected_doi=doi)):
+        try:
+            converted = safe_get("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/",
+                                 params={"ids": doi, "idtype": "doi", "format": "json",
+                                         "tool": "ipse-paper-research", "email": email}, timeout=25)
+            converted.raise_for_status()
+            for record in metadata_records(converted.json(), "records"):
+                pmcid = record.get("pmcid") or ""
+                if ((record.get("doi") or "").casefold() == doi.casefold()
+                        and record.get("live") not in (False, "false", "no")
+                        and re.fullmatch(r"PMC\d+", pmcid) and pmcid not in pmc_ids):
+                    pmc_ids.add(pmcid)
+                    if download_pmc_pdf(pmcid, path, expected_doi=doi):
+                        return True
+        except RECOVERABLE_ERRORS as error:
+            print("  ⚠️ NLM ID 轉換失敗：" + safe_error(error))
+        # Every PDF route failed: a PMC version kept only as XML (for example a
+        # TDM-licensed author manuscript) is still the article's full text.
+        for pmcid in sorted(pmc_ids):
+            if download_pmc_xml(pmcid, path, expected_doi=doi, identity="doi:" + doi.lower()):
                 return True
     except RECOVERABLE_ERRORS as error:
         print("  ⚠️ OA 來源查詢失敗：" + safe_error(error))
