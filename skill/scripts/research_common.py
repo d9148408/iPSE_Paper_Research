@@ -916,7 +916,7 @@ def _preserve_replaced(path, data):
     mark = '.previous-' + sha256(existing).hexdigest()[:8]
     stem = path.stem[:max(40, len(path.stem) - len(mark))]
     for number in range(1, 100):
-        backup = path.with_name(stem + mark + (f'-{number}' if number > 1 else '') + '.pdf')
+        backup = path.with_name(stem + mark + (f'-{number}' if number > 1 else '') + (path.suffix or '.pdf'))
         if not backup.exists():
             _atomic_write(backup, existing)
         elif not backup.is_file() or backup.read_bytes() != existing:
@@ -1469,7 +1469,11 @@ def run_cli(main):
             failed = sum(not result['success'] for result in DOWNLOAD_RESULTS)
             succeeded = len(DOWNLOAD_RESULTS) - failed
             status = 'unavailable' if not succeeded else 'partial' if failed else 'ok'
-            print(f'Download summary: {succeeded}/{len(DOWNLOAD_RESULTS)} articles succeeded; {failed} unavailable.')
+            # A full-text XML is a success, but it is not a PDF: say so.
+            as_xml = sum(1 for result in DOWNLOAD_RESULTS if result['success'] and result.get('artifacts')
+                         and all(item.get('artifact_kind') == 'fulltext_xml' for item in result['artifacts']))
+            note = f' ({as_xml} as full-text XML with an HTML reading copy, not PDF)' if as_xml else ''
+            print(f'Download summary: {succeeded}/{len(DOWNLOAD_RESULTS)} articles succeeded{note}; {failed} unavailable.')
             print(json.dumps({'status': status, 'requested_count': len(DOWNLOAD_RESULTS),
                              'success_count': succeeded, 'failed_count': failed,
                              'downloads': DOWNLOAD_RESULTS}, ensure_ascii=False))

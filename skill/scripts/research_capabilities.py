@@ -18,7 +18,7 @@ PROVIDERS = {
     'arxiv': entry('arxiv_download', ('query',), 100, True, note='Official bounded Atom API; preprint PDFs.'),
     'acl': entry('acl_search', ('query',), 100, True, note='Default search covers selected recent venues; not an exhaustive archive search.'),
     'core': entry('core_search', ('query','doi'), 100, True, optional=('CORE_API_KEY',), note='Anonymous API quota is provider-controlled; PDF availability varies.'),
-    'elsevier': entry('elsevier_search', ('query','doi'), 25, True, required=('ELSEVIER_API_KEY',), note='Default API requires key; full text additionally requires entitlement. Standalone --scrapling can search without key.'),
+    'elsevier': entry('elsevier_search', ('query','doi'), 25, True, required=('ELSEVIER_API_KEY',), note='Default API requires key; full text additionally requires entitlement. A first-page-only PDF falls back to entitled full-text XML with an HTML reading copy. Standalone --scrapling can search without key.'),
     'ieee': entry('ieee_search', ('query','doi'), 25, True, optional=('IEEE_API_KEY',), note='Public website endpoint without key; configured key selects official search API. DOI lookup remains public. Metadata key does not grant PDF rights.'),
     'pubmed': entry('pubmed_search', ('query',), 100, True, optional=('NCBI_API_KEY','NCBI_EMAIL'), note='Full text only when an accessible PMC/OA route exists. Standalone --pmid supported.'),
     's2': entry('s2_search', ('query','doi'), 1000, True, optional=('S2_API_KEY',), note='Anonymous access is rate limited. Configured key is not proof of acceptance.'),

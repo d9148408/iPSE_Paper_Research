@@ -28,6 +28,7 @@ import urllib.parse
 import requests
 from pathlib import Path
 from env_loader import load_env
+import elsevier_fulltext
 
 # ── 設定 ──────────────────────────────────────────────────────────────────────
 load_env(strict=False)  # reported by configure_common
@@ -54,6 +55,21 @@ def is_elsevier_doi(doi: str) -> bool:
 def _is_preview(reply):
     """Unentitled requests may answer 200 with only the first page."""
     return "first page" in str(reply.headers.get("X-ELS-Status", "")).lower()
+
+
+@checked_download
+def download_fulltext_xml(doi: str, title: str, output_dir: Path) -> bool:
+    """Elsevier full-text XML, used when the API PDF is limited to the first page.
+
+    The API serves the FULL view only to a requester entitled to the article
+    (open access or a subscription it recognises); otherwise it answers 400.
+    """
+    if not doi:
+        return False
+    if not API_KEY:
+        raise ResearchError("Elsevier full text needs ELSEVIER_API_KEY and matching access")
+    filepath = pdf_path(output_dir, title, "doi:" + doi.lower())
+    return elsevier_fulltext.retrieve(doi, filepath, API_KEY, safe_get, FULLTEXT_URL.format(doi=doi_path(doi)))
 
 
 def search_scopus_by_doi(doi: str) -> dict | None:
@@ -185,15 +201,19 @@ def download_pdf(doi: str, title: str, output_dir: Path) -> bool:
     if cached_pdf(filepath):
         print(f"  ✅ 已存在：{filepath.name}")
         return True
+    if elsevier_fulltext.cached_fulltext(filepath, "doi:" + doi.lower()):
+        return True
 
     print(f"  ⬇️  下載：{title[:60]}...")
     r = None
+    preview = False
     try:
         url = FULLTEXT_URL.format(doi=doi_path(doi))
         r   = safe_get(url, headers=HEADERS_PDF, timeout=60)
 
         if r.status_code == 200 and _is_preview(r):
-            print("  🔒 僅提供首頁預覽（無全文授權），不儲存")
+            print("  🔒 PDF 僅提供首頁預覽（API 未提供 PDF 全文），不儲存")
+            preview = True
         elif r.status_code == 200 and "pdf" in r.headers.get("Content-Type", ""):
             save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity="doi:" + doi.lower())
             size_kb = len(r.content) / 1024
@@ -212,7 +232,9 @@ def download_pdf(doi: str, title: str, output_dir: Path) -> bool:
     finally:
         if r is not None:  # an unread error response keeps its connection open
             r.close()
-    return False
+    # A first-page-only PDF does not mean the article is out of reach: a
+    # subscription may still give the full text as XML.
+    return preview and download_fulltext_xml(doi, title, output_dir)
 
 
 # ── Mode 2: Scrapling（直接爬取 ScienceDirect 搜尋頁面）────────────────────
@@ -350,6 +372,8 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
     if cached_pdf(filepath):
         print(f"  ✅ 已存在：{filepath.name}")
         return True
+    if doi and elsevier_fulltext.cached_fulltext(filepath, identity):
+        return True
     if not API_KEY:
         # Only the ScienceDirect search page needs no key; full text is served
         # by the Elsevier API, which rejects a request without one.
@@ -364,6 +388,7 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
     print(f"  ⬇️  [Scrapling] 下載（需相應授權）：{title[:60]}...")
     url = FULLTEXT_URL.format(doi=doi_path(doi)) if doi else f"https://api.elsevier.com/content/article/pii/{pii}"
 
+    preview = False
     with cf_requests.Session(impersonate="chrome") as session:
         r = None
         try:
@@ -379,6 +404,9 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
                 save_pdf(r.content, filepath, source_url=getattr(r, "url", ""), identity=identity)
                 print(f"  ✅ [Scrapling] 儲存成功（{len(r.content)/1024:.1f} KB）：{filepath.name}")
                 return True
+            elif r.status_code == 200 and _is_preview(r):
+                print("  🔒 [Scrapling] PDF 僅提供首頁預覽（API 未提供 PDF 全文），不儲存")
+                preview = True
             elif r.status_code == 401:
                 print(f"  🔒 [Scrapling] 未授權（請確認 API Key 有效）")
             elif r.status_code == 403:
@@ -390,7 +418,8 @@ def download_pdf_scrapling(doi: str, title: str, output_dir: Path, pii: str = ""
         finally:
             if r is not None:
                 r.close()
-    return False
+    # The XML fallback is keyed by DOI, the identity the API states in the XML.
+    return bool(preview and doi) and download_fulltext_xml(doi, title, output_dir)
 
 
 def save_json(results: list, query: str):
