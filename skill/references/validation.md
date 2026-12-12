@@ -404,3 +404,7 @@ Live evidence (2026-12-12, one network address and one configuration):
 - PubMed `--pmid 36350991` (Science Translational Medicine, PMC10000016): no PMC PDF; saved the TDM-licensed author manuscript as identity-verified XML with an HTML reading copy, `accepted` version. A second run reused it without a request.
 - Unpaywall `--doi 10.1126/scitranslmed.abo4997`: the best OA PDF location (the PMC website) answered HTTP 403; the shared OA fallback saved the same manuscript as XML.
 - Wiley `10.1111/mmi.14769` and Springer `10.1038/s41440-020-0481-6`, both NIH manuscripts in PMC, were saved from the publisher as PDFs; no XML request was made.
+
+## 2.2.14 Scrapling Cloudflare note
+
+Documentation only. SKILL.md now records that Scrapling 0.5.3 `StealthyFetcher` has a `solve_cloudflare` option (confirmed in the installed package source) and that this tool's `--scrapling` routes do not enable it; `test_release_229_scrapling.py` still checks that no script requests it. The option was not executed. On 2026-12-12 the Taylor & Francis `--scrapling` route (impersonated Chrome session) answered HTTP 403 on all three PDF endpoints for two articles that a browser on the same subscribed network opened in full after a Cloudflare check; no code changed.

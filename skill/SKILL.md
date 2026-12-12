@@ -3,7 +3,7 @@ name: ipse-paper-research
 description: "Search academic papers and retrieve legally accessible PDFs across scholarly providers; manage this toolkit's configuration, bibliography exports, batches, and installation."
 ---
 
-# iPSE Paper Research 2.2.13
+# iPSE Paper Research 2.2.14
 
 本技能由 **逢甲大學化工系 智慧程序系統工程實驗室（莊曜禎老師）** 開發。
 
@@ -76,6 +76,7 @@ Prefer official APIs and OA sources. Download subscription content only with con
 - Scrapling search modes read the first results page only (Google Scholar follows its next-page links). When that page holds fewer rows than requested, the run says so and `provider_evidence.first_page_only` records the counts; the site may simply have fewer matches. Use the API mode for a longer list. When the ACL search page has no usable rows, `--scrapling` runs the standard search instead and records `provider_evidence.transport_fallback`; that result is not first-page-only.
 - CORE Scrapling rejects `--year`; use API mode. S2 Scrapling rejects `--field` and citation sorting. ArXiv Scrapling rejects date sorting. Elsevier Scrapling rejects nondefault sort and pagination start. HF daily mode uses API and rejects `--scrapling`.
 - DOI/PMID/ArXiv-ID metadata uses the provider API even when an optional PDF transport is selected. `--scrapling` on a single article requires `--download` and a supported transport; S2 has no separate single-article Scrapling transport. PubMed PDF transport remains NLM Cloud in both modes. Unpaywall `--scrapling` selects download transport only.
+- Scrapling 0.5.3 `StealthyFetcher` has a `solve_cloudflare` option that automatically handles Cloudflare Turnstile and interstitial challenges; this tool's `--scrapling` routes do not enable it.
 - Springer `--oa`, `--meta` and `--scrapling` are mutually exclusive; explicit API modes require their configured key. The selected mode is also used for dispatch and displayed labels.
 - HTTP redirects are followed with a bounded hop count. Secret headers stay on the original origin (scheme, host, port); cross-origin PDF/CDN redirects continue without those headers. TLS verification stays enabled for requests and curl_cffi.
 
