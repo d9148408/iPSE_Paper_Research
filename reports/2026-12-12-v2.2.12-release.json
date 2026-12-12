@@ -1,0 +1,198 @@
+{
+  "version": "2.2.12",
+  "date": "2026-12-12",
+  "change_kind": "elsevier_fulltext_xml_fallback",
+  "previous_release": "2.2.11",
+  "finding": "For subscribed Elsevier articles the article API answered PDF requests with the first page only, while the same key and network address received the full text as XML (view=FULL). 2.2.11 requested only the PDF.",
+  "source_suite": {
+    "tests": 684,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 684,
+    "accepted": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "new_regression_tests": {
+    "file": "skill/tests/test_release_2212_elsevier_xml.py",
+    "tests": 19,
+    "fixtures": "synthetic"
+  },
+  "live_check": {
+    "date": "2026-12-12",
+    "requester": "one network address recognised by Elsevier for a subscription; configured key (not revalidated elsewhere)",
+    "single_runs": [
+      {
+        "doi": "10.1016/j.hydromet.2013.05.015",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "identity_status": "identity_verified",
+        "attempts": [
+          [
+            "download_fulltext_xml",
+            true
+          ],
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "doi": "10.1016/j.calphad.2012.10.002",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "identity_status": "identity_verified",
+        "attempts": [
+          [
+            "download_fulltext_xml",
+            true
+          ],
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "doi": "10.1016/j.hydromet.2009.12.009",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "identity_status": "identity_verified",
+        "attempts": [
+          [
+            "download_fulltext_xml",
+            true
+          ],
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "doi": "10.1016/j.minpro.2011.05.003",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "identity_status": "identity_verified",
+        "attempts": [
+          [
+            "download_fulltext_xml",
+            true
+          ],
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "doi": "10.1016/j.ces.2025.122282",
+        "outcome": "success",
+        "artifact_kind": "pdf",
+        "identity_status": "identity_verified",
+        "attempts": [
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "doi": "10.1016/j.jmb.2010.01.001",
+        "outcome": "unavailable",
+        "artifact_kind": null,
+        "identity_status": null,
+        "attempts": [
+          [
+            "download_fulltext_xml",
+            false
+          ],
+          [
+            "download_pdf",
+            false
+          ],
+          [
+            "OA fallback",
+            false
+          ]
+        ]
+      }
+    ],
+    "batch": {
+      "dois": 7,
+      "sources": [
+        "elsevier",
+        "unpaywall"
+      ],
+      "xml_artifacts": 4,
+      "resume": "ordinary --resume re-ran only failed jobs; XML jobs reused"
+    },
+    "private_config_unchanged": true
+  },
+  "extracted_cli": {
+    "doctor": true,
+    "capabilities": true,
+    "plan": true,
+    "providers": 16,
+    "manifest_version": "2.2.12"
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "acceptance_runner_unchanged": true,
+    "offline_acceptance_block": {
+      "powershell": "5.1.26100.9818",
+      "exit_code": 0,
+      "tests_run": 684,
+      "accepted": true
+    },
+    "posix_steps": {
+      "hash_extract_verify": "passed under Git Bash",
+      "tampered_zip": "stopped at the hash step"
+    }
+  },
+  "packaging": {
+    "files": 79,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "unix_mode_0644": true,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 49,
+    "release_computer_installation_changed": false
+  },
+  "artifacts": {
+    "inner": "dist/2.2.12/ipse-paper-research-2.2.12.zip",
+    "inner_sha256": "46c8241f0c38971ec2fe2bb52f25e48a2eeb2657bb22ba5afe1cbfdc40fa2069",
+    "inner_bytes": 440210,
+    "guide": "dist/2.2.12/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "2a7446227848268422603cb22ee13cb4a9feafbd32ca0a978370d702d05c816c",
+    "checksum": "dist/2.2.12/ipse-paper-research-2.2.12.sha256",
+    "checksum_sha256": "260e8d9fc572a8146e9ed7916009ad2f90866a3d4e39ade0e9335423d9215d22",
+    "share": "dist/ipse-paper-research-2.2.12-share.zip",
+    "share_sha256": "5dc54fca1c58707f0045d211a49d53a618ca5f047c239f3c28a9fae2755a72d0",
+    "share_bytes": 452023
+  },
+  "platform": "Windows / Python 3.12.14 (requirements-lock.txt)",
+  "python_syntax_files": 67,
+  "limitations": [
+    "The HTML reading copy has no figures or images; its layout and page numbers differ from the publisher PDF.",
+    "Live results describe one network address recognised for a subscription and one configured key on 2026-12-12; they do not show the entitlement of other requesters or articles.",
+    "A stored full-text XML is reused before a PDF is requested again. A PII-only --scrapling download has no XML fallback.",
+    "No native macOS/Linux or separate-computer installation executed; the POSIX environment and test steps were not run.",
+    "No installation on the release computer was changed; receivers install from the guide with any agent."
+  ]
+}
