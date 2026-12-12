@@ -1,0 +1,110 @@
+{
+  "version": "2.2.14",
+  "date": "2026-12-12",
+  "change_kind": "documentation_only",
+  "previous_release": "2.2.13",
+  "finding": "Taylor & Francis articles that a browser on a subscribed network opened after a Cloudflare check answered HTTP 403 to the --scrapling route as well. The skill did not say whether its Scrapling routes handle Cloudflare challenges.",
+  "changes": [
+    "SKILL.md records that Scrapling 0.5.3 StealthyFetcher has a solve_cloudflare option and that this tool's --scrapling routes do not enable it.",
+    "No code changed; the existing source scan still checks that no script requests solve_cloudflare."
+  ],
+  "source_suite": {
+    "tests": 702,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 702,
+    "accepted": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "new_regression_tests": null,
+  "live_check": {
+    "date": "2026-12-12",
+    "requester": "one network address and one configuration (not revalidated elsewhere)",
+    "functional_check": "none (documentation-only release)",
+    "tandf_scrapling_observation": [
+      {
+        "doi": "10.1080/08827508.2020.1861612",
+        "endpoints": [
+          "doi/pdf",
+          "doi/pdf?download=true",
+          "doi/epdf"
+        ],
+        "status": 403
+      },
+      {
+        "doi": "10.1080/01496395.2020.1713816",
+        "endpoints": [
+          "doi/pdf",
+          "doi/pdf?download=true",
+          "doi/epdf"
+        ],
+        "status": 403
+      }
+    ],
+    "private_config_unchanged": true
+  },
+  "extracted_cli": {
+    "doctor": true,
+    "capabilities": true,
+    "plan": true,
+    "providers": 16,
+    "manifest_version": "2.2.14"
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "acceptance_runner_unchanged": true,
+    "offline_acceptance_block": {
+      "powershell": "5.1.26100.9818",
+      "exit_code": 0,
+      "tests_run": 702,
+      "accepted": true
+    },
+    "posix_steps": {
+      "hash_extract_verify": "passed under Git Bash",
+      "tampered_zip": "stopped at the hash step"
+    }
+  },
+  "packaging": {
+    "files": 82,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "unix_mode_0644": true,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 57,
+    "release_computer_installation_changed": false
+  },
+  "artifacts": {
+    "inner": "dist/2.2.14/ipse-paper-research-2.2.14.zip",
+    "inner_sha256": "0730a1dd00dc365ddc4accb9594dec94352827d800f03e5e0c8cc6fd66e0a999",
+    "inner_bytes": 457694,
+    "guide": "dist/2.2.14/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "13e1da9d9ba427b34dbd729189004d1fb934530bb739f87dd2e000a9311a7e3d",
+    "checksum": "dist/2.2.14/ipse-paper-research-2.2.14.sha256",
+    "checksum_sha256": "c6b3ada1e5daff4a7cbccc5a92af3c5c52e233179c4f2c620675cd7d50d4e27d",
+    "share": "dist/ipse-paper-research-2.2.14-share.zip",
+    "share_sha256": "d58db88771600b9f309d48c2d415c5a202ddc443837d9bb0db93c9e7bfacf0f9",
+    "share_bytes": 468309
+  },
+  "platform": "Windows / Python 3.12.14 (requirements-lock.txt)",
+  "python_syntax_files": 70,
+  "limitations": [
+    "solve_cloudflare was not executed; its behaviour against any site is not verified by this release.",
+    "No native macOS/Linux or separate-computer installation executed; the POSIX environment and test steps were not run.",
+    "No installation on the release computer was changed; receivers install from the guide with any agent."
+  ]
+}

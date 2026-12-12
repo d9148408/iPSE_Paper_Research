@@ -4,6 +4,9 @@
 
 - [公開倉庫整理與驗證](2026-12-04-public-repository.md)：README、API 申請設定、requirements、清理與公開掃描範圍。
 
+- [2.2.14 Scrapling 文件更新與發行驗證](2026-12-12-v2.2.14-release.md)：記載 `solve_cloudflare` 選項及本工具未啟用它。
+- [2.2.14 結構化結果](2026-12-12-v2.2.14-release.json)。
+
 - [2.2.13 PMC 全文 XML 後備與發行驗證](2026-12-12-v2.2.13-release.md)：PMC 只以 XML 保存的版本（如 TDM 作者稿）改取 JATS XML。
 - [2.2.13 結構化結果](2026-12-12-v2.2.13-release.json)。
 
