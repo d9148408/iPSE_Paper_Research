@@ -4,6 +4,9 @@
 
 - [公開倉庫整理與驗證](2026-12-04-public-repository.md)：README、API 申請設定、requirements、清理與公開掃描範圍。
 
+- [2.2.13 PMC 全文 XML 後備與發行驗證](2026-12-12-v2.2.13-release.md)：PMC 只以 XML 保存的版本（如 TDM 作者稿）改取 JATS XML。
+- [2.2.13 結構化結果](2026-12-12-v2.2.13-release.json)。
+
 - [2.2.12 Elsevier 全文 XML 後備與發行驗證](2026-12-12-v2.2.12-release.md)：訂閱文章 PDF 只給首頁時改取有授權的全文 XML。
 - [2.2.12 結構化結果](2026-12-12-v2.2.12-release.json)。
 

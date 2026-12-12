@@ -1,0 +1,177 @@
+{
+  "version": "2.2.13",
+  "date": "2026-12-12",
+  "change_kind": "pmc_jats_xml_fallback",
+  "previous_release": "2.2.12",
+  "finding": "The NLM PMC Article Datasets keep some article versions, notably NIH author manuscripts under the TDM licence, as JATS XML and text without a PDF and not marked open access. 2.2.12 used only open-access PMC versions with a PDF, so these public full texts were unavailable. A survey of the other providers found no comparable XML route.",
+  "changes": [
+    "PubMed downloads try the PMC JATS XML after the PMC PDF.",
+    "The DOI OA fallback shared by every DOI provider tries the PMC XML only after all PDF routes fail.",
+    "The XML is kept only when the bucket path, metadata MD5, PMCID and DOI agree and the body is not empty; only a public DOCTYPE line is allowed.",
+    "Elsevier and PMC XML share one store for evidence sidecars, HTML reading copies, reuse and batch resume; Elsevier HTML output is byte-identical."
+  ],
+  "source_suite": {
+    "tests": 702,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "expected_failures": 0,
+    "unexpected_successes": 0
+  },
+  "extracted_suite": {
+    "tests": 702,
+    "accepted": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "new_regression_tests": {
+    "file": "skill/tests/test_release_2213_pmc_xml.py",
+    "tests": 18,
+    "fixtures": "synthetic"
+  },
+  "live_check": {
+    "date": "2026-12-12",
+    "requester": "one network address and one configuration (not revalidated elsewhere)",
+    "single_runs": [
+      {
+        "provider": "pubmed",
+        "id": "10.1126/scitranslmed.abo4997",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "format": "pmc-jats-xml",
+        "identity_status": "identity_verified",
+        "publication_version": "accepted",
+        "license": "TDM",
+        "attempts": [
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      },
+      {
+        "provider": "unpaywall",
+        "id": "10.1126/scitranslmed.abo4997",
+        "outcome": "success",
+        "artifact_kind": "fulltext_xml",
+        "format": "pmc-jats-xml",
+        "identity_status": "identity_verified",
+        "publication_version": "accepted",
+        "license": "TDM",
+        "attempts": [
+          [
+            "download_pdf",
+            false
+          ],
+          [
+            "OA fallback",
+            true
+          ]
+        ]
+      },
+      {
+        "provider": "wiley_search",
+        "id": "10.1111/mmi.14769",
+        "outcome": "success",
+        "artifact_kind": "pdf",
+        "format": null,
+        "identity_status": "identity_verified",
+        "publication_version": "unknown",
+        "license": null,
+        "attempts": [
+          [
+            "download_pdf_tdm",
+            true
+          ],
+          [
+            "download_article",
+            true
+          ]
+        ]
+      },
+      {
+        "provider": "springer_search",
+        "id": "10.1038/s41440-020-0481-6",
+        "outcome": "success",
+        "artifact_kind": "pdf",
+        "format": null,
+        "identity_status": "identity_verified",
+        "publication_version": "unknown",
+        "license": null,
+        "attempts": [
+          [
+            "download_pdf",
+            true
+          ]
+        ]
+      }
+    ],
+    "second_run_reused": true,
+    "notes": [
+      "Unpaywall best OA location (PMC website PDF) answered HTTP 403; the shared OA fallback saved the PMC XML.",
+      "Wiley and Springer NIH manuscripts were saved from the publisher as PDFs; no XML request was made."
+    ],
+    "private_config_unchanged": true
+  },
+  "extracted_cli": {
+    "doctor": true,
+    "capabilities": true,
+    "plan": true,
+    "providers": 16,
+    "manifest_version": "2.2.13"
+  },
+  "guide": {
+    "agent_neutral": true,
+    "synthetic_acceptance_cases": 17,
+    "powershell_blocks": 13,
+    "syntax_errors": 0,
+    "acceptance_runner_unchanged": true,
+    "offline_acceptance_block": {
+      "powershell": "5.1.26100.9818",
+      "exit_code": 0,
+      "tests_run": 702,
+      "accepted": true
+    },
+    "posix_steps": {
+      "hash_extract_verify": "passed under Git Bash",
+      "tampered_zip": "stopped at the hash step"
+    }
+  },
+  "packaging": {
+    "files": 82,
+    "inner_manifest": true,
+    "reproducible": true,
+    "outer_members": 3,
+    "unix_mode_0644": true,
+    "blank_config_fields": 16,
+    "known_private_hits": 0
+  },
+  "preserved": {
+    "private_config_unchanged": true,
+    "historical_deliverables_unchanged": 53,
+    "release_computer_installation_changed": false
+  },
+  "artifacts": {
+    "inner": "dist/2.2.13/ipse-paper-research-2.2.13.zip",
+    "inner_sha256": "0fbc6db982623aaa589a770d1506b42fd56254ca6bee3a351e146d32c9375990",
+    "inner_bytes": 457424,
+    "guide": "dist/2.2.13/INSTALL_AGENT_zh-TW.md",
+    "guide_sha256": "f5eb3b5fcb428efa529dea32ee786a9843ee4043a06dd3cda760f886eb2232c2",
+    "checksum": "dist/2.2.13/ipse-paper-research-2.2.13.sha256",
+    "checksum_sha256": "795a86755a772dc32c30ac82838349805c98b47df84d80741c5065889a50a37d",
+    "share": "dist/ipse-paper-research-2.2.13-share.zip",
+    "share_sha256": "d3d967aaca0f9d6ed0935256fdd5c631b3b6f3b5a17dc78a26495c10d414db36",
+    "share_bytes": 468724
+  },
+  "platform": "Windows / Python 3.12.14 (requirements-lock.txt)",
+  "python_syntax_files": 70,
+  "limitations": [
+    "The HTML reading copy has no figures or images; a table supplied only as an image is noted as missing.",
+    "An author manuscript is the accepted version, not the typeset article; the TDM licence allows reading and text mining, other reuse may need permission.",
+    "Live results describe one network address and one configuration on 2026-12-12; they do not show availability for other articles or requesters.",
+    "Taylor & Francis subscription articles that open in a browser remain refused on the PDF routes; no documented XML route exists.",
+    "No native macOS/Linux or separate-computer installation executed; the POSIX environment and test steps were not run.",
+    "No installation on the release computer was changed; receivers install from the guide with any agent."
+  ]
+}
